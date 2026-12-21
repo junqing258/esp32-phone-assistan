@@ -528,6 +528,40 @@ class LocalSenseVoiceAsr:
         self.recognizer_en = None
 
 
+class SpeculativeLlm:
+    """An LLM request started before VAD endpoint so its latency overlaps silence wait."""
+
+    def __init__(self, call, user_text, messages):
+        self.call = call
+        self.user_text = user_text
+        self.events = asyncio.Queue()
+        self.task = asyncio.create_task(self._produce(messages))
+
+    async def _produce(self, messages):
+        try:
+            async for kind, value in self.call.stream_llm(messages=messages):
+                self.events.put_nowait((kind, value))
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            self.events.put_nowait(("error", error))
+        finally:
+            self.events.put_nowait(None)
+
+    async def stream(self):
+        while True:
+            item = await self.events.get()
+            if item is None:
+                return
+            if item[0] == "error":
+                raise item[1]
+            yield item
+
+    def cancel(self):
+        if self.task is not None and not self.task.done():
+            self.task.cancel()
+
+
 class MiniMaxCall:
     def __init__(self, link, key, model, voice, tts_model, asr_model, greet=True, record_dir=None, instructions=INSTRUCTIONS, greeting=GREETING, outbound_instructions=None, outbound_greeting=None, silence_ms=VAD_SILENCE_MS, local_asr=None):
         self.link = link
@@ -547,6 +581,7 @@ class MiniMaxCall:
         self.llm_first_at = None
         self.tts_first_at = None
         self.speculative_asr = None
+        self.speculative_llm = None
         self.inbound_instructions = instructions
         self.inbound_greeting = greeting
         self.outbound_instructions = outbound_instructions or instructions
@@ -598,6 +633,9 @@ class MiniMaxCall:
         self.speculative_asr = None
         if task is not None and not task.done():
             task.cancel()
+        if self.speculative_llm is not None:
+            self.speculative_llm.cancel()
+            self.speculative_llm = None
 
     def reset_vad(self):
         self.cancel_speculation()
@@ -688,6 +726,19 @@ class MiniMaxCall:
                         lambda done: None if done.cancelled() else done.exception()
                     )
                     self.speculative_asr = task
+                if (
+                    self.speculative_asr is not None
+                    and self.speculative_llm is None
+                    and self.speculative_asr.done()
+                    and not self.speculative_asr.cancelled()
+                    and not self.stopped
+                ):
+                    text = None
+                    with suppress(Exception):
+                        text = self.speculative_asr.result()
+                    if text and self.silence_ms >= speculate_at:
+                        messages = self.history + [{"role": "user", "content": text}]
+                        self.speculative_llm = SpeculativeLlm(self, text, messages)
                 if self.silence_ms >= self.silence_threshold:
                     self._finish_utterance()
             else:
@@ -705,7 +756,9 @@ class MiniMaxCall:
         pcm = self._utterance_pcm()
         enough = self.speech_ms >= VAD_MIN_SPEECH_MS
         asr_task = self.speculative_asr
+        llm_spec = self.speculative_llm
         self.speculative_asr = None
+        self.speculative_llm = None
         self.reset_vad()
         if enough and not self.stopped:
             self.turn_started = time.monotonic()
@@ -714,9 +767,11 @@ class MiniMaxCall:
             self.llm_first_at = None
             self.tts_first_at = None
             self.generating = True
-            self.spawn(self._turn(pcm, asr_task))
+            self.spawn(self._turn(pcm, asr_task, llm_spec))
+        elif llm_spec is not None:
+            llm_spec.cancel()
 
-    async def _turn(self, pcm, asr_task=None):
+    async def _turn(self, pcm, asr_task=None, llm_spec=None):
         before = self.played_bytes
         try:
             if asr_task is not None:
@@ -725,10 +780,15 @@ class MiniMaxCall:
                 text = await self.transcribe(pcm)
             self.asr_done_at = time.monotonic()
             if not text:
+                if llm_spec is not None:
+                    llm_spec.cancel()
                 log("（未识别到语音）")
                 return
             log(f"对方：{text}")
-            await self.respond(text)
+            if llm_spec is not None and llm_spec.user_text != text:
+                llm_spec.cancel()
+                llm_spec = None
+            await self.respond(text, llm_spec)
         except Exception as error:
             log(f"MiniMax 处理失败：{error}")
         finally:
@@ -786,10 +846,17 @@ class MiniMaxCall:
             raise RuntimeError(f"语音识别错误：{base.get('status_msg')}")
         return (result.get("text") or "").strip()
 
-    async def stream_llm(self):
+    async def prewarm(self):
+        with suppress(Exception):
+            await self.client.get(
+                f"{MINIMAX_BASE}/models",
+                headers={"Authorization": f"Bearer {self.key}"},
+            )
+
+    async def stream_llm(self, messages=None):
         body = {
             "model": self.model,
-            "messages": self.history,
+            "messages": messages if messages is not None else self.history,
             "stream": True,
             "max_tokens": 300,
             "temperature": 0.7,
@@ -845,47 +912,39 @@ class MiniMaxCall:
         await session.send_text(text)
         await session.flush()
 
-    async def respond(self, user_text):
+    async def respond(self, user_text, speculative=None):
         self.history.append({"role": "user", "content": user_text})
         self.hangup_after_turn = False
         session = None
         pending = ""
         reply = ""
         hangup = False
-        first_clause = True
 
         async def flush_text(force=False):
-            nonlocal pending, session, first_clause
+            nonlocal pending, session
             while pending:
+                pending = pending.lstrip("，,、：:。！？!?；;\n ")
+                if not pending:
+                    break
                 cut = -1
-                if first_clause:
+                for index, char in enumerate(pending):
+                    if char in "。！？!?；;\n":
+                        cut = index + 1
+                        break
+                # 避免把“好的，”这类很短的逗号片段单独送去合成，减少
+                # TTS 分段拼接处的停顿和杂音。
+                if cut < 0 and len(pending) >= 8:
                     for index, char in enumerate(pending):
-                        if char in "。！？!?；;\n，,、：:":
-                            if char in "，,、：:" and index < 1:
-                                continue
+                        if char in "，,、：:" and index + 1 >= 7:
                             cut = index + 1
                             break
-                    if cut < 0 and len(pending.strip()) >= 2:
-                        cut = len(pending)
-                    elif cut < 0 and len(pending) >= 16:
-                        cut = len(pending)
-                else:
-                    for index, char in enumerate(pending):
-                        if char in "。！？!?；;\n":
-                            cut = index + 1
+                if cut < 0 and len(pending) >= 32:
+                    last = -1
+                    for index in range(len(pending) - 1, -1, -1):
+                        if pending[index] in "，,、：:":
+                            last = index
                             break
-                    if cut < 0 and len(pending) >= 10:
-                        for index, char in enumerate(pending):
-                            if char in "，,、：:" and index + 1 >= 8:
-                                cut = index + 1
-                                break
-                    if cut < 0 and len(pending) >= 32:
-                        last = -1
-                        for index in range(len(pending) - 1, -1, -1):
-                            if pending[index] in "，,、：:":
-                                last = index
-                                break
-                        cut = last + 1 if last >= 0 else len(pending)
+                    cut = last + 1 if last >= 0 else len(pending)
                 if cut < 0:
                     if force and pending:
                         cut = len(pending)
@@ -898,9 +957,16 @@ class MiniMaxCall:
                 if session is None:
                     session = await self.ensure_tts()
                 await session.send_text(chunk)
-                first_clause = False
 
-        async for kind, value in self.stream_llm():
+        async def event_stream():
+            if speculative is not None:
+                async for item in speculative.stream():
+                    yield item
+            else:
+                async for item in self.stream_llm():
+                    yield item
+
+        async for kind, value in event_stream():
             if kind == "tool":
                 if value == "hangup_call":
                     hangup = True
@@ -1135,6 +1201,7 @@ async def serve(link, args, key, provider):
                         outbound_instructions=outbound_instructions, outbound_greeting=outbound_greeting,
                         silence_ms=args.silence_ms, local_asr=local_asr,
                     )
+                    call.spawn(call.prewarm())
                     dial_tasks = (
                         [dial_when_ready(link, args.call, dial_state)]
                         if args.call and not dial_state["done"]
