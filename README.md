@@ -153,6 +153,9 @@ nohup .venv/bin/python host/phone_assistant.py --port /dev/cu.usbserial-130 --au
 
 # 断开当前连接并清除开发板全部蓝牙配对（之后需要重新配对手机）
 .venv/bin/python host/phone_assistant.py --port /dev/cu.usbserial-130 --clear-bonds
+
+# 查看开发板 RAM 环形日志（不切断当前业务，可随时单独执行）
+.venv/bin/python host/phone_assistant.py --port /dev/cu.usbserial-130 --dump-log
 ```
 
 换手机时，如果之前已经配过其他手机，可先运行 `--clear-bonds` 清除旧配对，再用新手机配对 `LyraT Phone Assistant`。安卓手机同样支持：配对后请在蓝牙设备详情中打开「通话音频 / 手机音频」开关。
@@ -329,3 +332,35 @@ nohup .venv/bin/python host/phone_assistant.py --port /dev/cu.usbserial-130 --au
 - 观察终端 `[板端]` 诊断信息：`SETUP 2/3` 表示拨号中，`CALL 1` 表示通话中，`AUDIO 3` 表示 mSBC 音频已连接。
 - 通话结束时查看 `[板端] STAT ...`：若 `underrun`、`playdrop`、`rxdrop`、`resync` 不为 0，说明播放缓冲或串口链路仍有欠载/丢帧，应优先排查 USB 串口线材、端口和 Mac 端负载。
 - MiniMax 模式加 `--record recordings`，结束后会保存 `call-<时间>-down.wav` 和 `call-<时间>-up.wav`，可用 ASR 或播放器核对双向内容。
+
+### 板端 RAM 日志
+
+固件在内存中维护一个 8 KB 的环形日志缓冲（`board_log()`），记录时间戳（上电后毫秒数）以及：
+
+- 启动与复位原因（`reset_reason`）
+- 蓝牙初始化、已配对设备重连尝试
+- HFP 协议栈状态、连接状态、音频状态、来电/拨号/通话状态
+- ARM 模式切换、自动接听、音频请求、流开始/结束、超时与断开
+- 所有 `[板端] NOTICE` 事件（含 `STAT` 统计）
+- 配对列表、清除配对、日志读取请求
+
+日志缓冲满时自动覆盖最旧的完整行；可用 `--dump-log` 通过串口把当前内容取回终端：
+
+```sh
+.venv/bin/python host/phone_assistant.py --port /dev/cu.usbserial-130 --dump-log
+```
+
+输出示例：
+
+```text
+[4] boot reset_reason=1 log_ring=8192
+[697] bluetooth initialized, bond_cursor=0
+[703] firmware ready
+[2753] arm command=1 mode=1 armed=1
+[2761] connect peer 20:04:F3:CD:A7:5E (index 0/2)
+[3699] connection state 2 peer 20:04:F3:CD:A7:5E
+[3831] call status 0 active=0
+[3879] connection state 3 peer 20:04:F3:CD:A7:5E
+```
+
+为避免每次打开串口都触发开发板复位，Mac 端串口初始化时将 DTR 置为有效、RTS 置为无效，并保持该状态；读取日志不会清空缓冲，也不会复位开发板。若发生覆盖，输出末尾会提示被覆盖的字节数。

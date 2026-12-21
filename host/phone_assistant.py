@@ -29,8 +29,8 @@ BAUD = 460800
 MAX_PAYLOAD = 640
 MODEL_RATE = 24000
 
-ARM, PLAY, DIAL, HANGUP, LIST_BONDS, CLEAR_BONDS = range(1, 7)
-STATUS, RING, START, STOP, CAPTURE, BOARD_AUDIO, NOTICE, BONDS = range(16, 24)
+ARM, PLAY, DIAL, HANGUP, LIST_BONDS, CLEAR_BONDS, DUMP_LOG = range(1, 8)
+STATUS, RING, START, STOP, CAPTURE, BOARD_AUDIO, NOTICE, BONDS, LOG, LOG_END = range(16, 26)
 DISABLED, HOST_AUDIO, BOARD_ECHO, BOARD_LISTEN = range(4)
 
 INSTRUCTIONS = (
@@ -91,7 +91,9 @@ def write_wav(path, pcm, rate):
 class PhoneLink:
     def __init__(self, device):
         self.port = serial.Serial(baudrate=BAUD, timeout=0.05, write_timeout=0.2)
-        self.port.dtr = self.port.rts = False
+        # Keep the board out of reset when the serial port is opened.
+        self.port.dtr = True
+        self.port.rts = False
         self.port.port = device
         try:
             self.port.open()
@@ -865,6 +867,42 @@ async def manage_bonds(link, clear):
             await sender_task
 
 
+async def dump_board_log(link):
+    async def sender():
+        while True:
+            link.send(DUMP_LOG)
+            await asyncio.sleep(0.5)
+
+    sender_task = asyncio.create_task(sender())
+    data = bytearray()
+    dropped = 0
+    try:
+        async with asyncio.timeout(5):
+            async for kind, payload in link.frames():
+                if kind == LOG:
+                    data.extend(payload)
+                elif kind == LOG_END:
+                    if len(payload) >= 4:
+                        dropped, = struct.unpack("<I", payload[:4])
+                    break
+    except TimeoutError:
+        print("开发板未响应日志读取请求", flush=True)
+        return
+    finally:
+        sender_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await sender_task
+    if data:
+        sys.stdout.write(data.decode(errors="replace"))
+        if not data.endswith(b"\n"):
+            sys.stdout.write("\n")
+        sys.stdout.flush()
+    else:
+        print("板端 RAM 日志为空", flush=True)
+    if dropped:
+        print(f"（RAM 日志缓冲已覆盖 {dropped} 字节较早内容）", flush=True)
+
+
 async def dial_when_ready(link, number, state):
     while not (link.status is not None and (link.status & 3) == 3):
         await asyncio.sleep(0.05)
@@ -982,6 +1020,9 @@ def run_phone(args, key, provider):
                 print(f"串口已重连：{device}", flush=True)
             opened = True
             waiting = False
+            if args.dump_log:
+                asyncio.run(dump_board_log(link))
+                return
             if args.bonds or args.clear_bonds:
                 asyncio.run(manage_bonds(link, clear=args.clear_bonds))
                 return
@@ -1018,6 +1059,7 @@ def main():
     mode.add_argument("--auto-answer", action="store_true", help="answer incoming calls using AI")
     mode.add_argument("--bonds", action="store_true", help="list Bluetooth bonded devices on the board")
     mode.add_argument("--clear-bonds", action="store_true", help="disconnect and remove all Bluetooth bonds on the board")
+    mode.add_argument("--dump-log", action="store_true", help="dump the board's in-RAM log ring buffer")
     parser.add_argument(
         "--call",
         metavar="NUMBER",
@@ -1045,7 +1087,8 @@ def main():
     args = parser.parse_args()
     if args.call and args.mode is not None:
         parser.error("--call 不能与诊断模式同时使用")
-    if not args.auto_answer and args.call is None and args.mode is None and not args.bonds and not args.clear_bonds:
+    if (not args.auto_answer and args.call is None and args.mode is None and
+            not args.bonds and not args.clear_bonds and not args.dump_log):
         parser.error("请指定运行模式，例如 --auto-answer 或 --call NUMBER")
     provider = args.provider
     if provider is None:

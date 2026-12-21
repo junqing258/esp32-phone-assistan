@@ -1,4 +1,5 @@
 #include <stdbool.h>
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -9,9 +10,11 @@
 #include "esp_bt_main.h"
 #include "esp_gap_bt_api.h"
 #include "esp_hf_client_api.h"
+#include "esp_system.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
+#include "freertos/semphr.h"
 #include "freertos/stream_buffer.h"
 #include "nvs.h"
 #include "nvs_flash.h"
@@ -25,6 +28,8 @@ enum {
     ANSWER_DELAY_MS = 1200,
     ANSWER_TIMEOUT_MS = 5000,
     OUTBOUND_TIMEOUT_MS = 20000,
+    LOG_BUFFER_SIZE = 8192,
+    LOG_LINE_MAX = 192,
 };
 
 enum frame_type {
@@ -34,6 +39,7 @@ enum frame_type {
     HANGUP = 4,
     LIST_BONDS = 5,
     CLEAR_BONDS = 6,
+    DUMP_LOG = 7,
     STATUS = 16,
     RING = 17,
     START = 18,
@@ -42,6 +48,8 @@ enum frame_type {
     BOARD_AUDIO = 21,
     NOTICE = 22,
     BONDS = 23,
+    LOG = 24,
+    LOG_END = 25,
 };
 
 #define MAX_BONDS 16
@@ -94,6 +102,95 @@ static atomic_uint serial_resyncs;
 static atomic_int last_play_ms;
 static int bond_cursor;
 
+static char log_ring[LOG_BUFFER_SIZE];
+static size_t log_read_pos;
+static size_t log_write_pos;
+static size_t log_used;
+static uint32_t log_overwritten;
+static SemaphoreHandle_t log_mutex;
+
+static void send_frame(enum frame_type type, const void *payload, size_t size);
+
+static void board_log(const char *fmt, ...)
+{
+    if (!log_mutex) {
+        return;
+    }
+    char line[LOG_LINE_MAX];
+    int prefix = snprintf(line, sizeof(line), "[%lld] ",
+                          (long long)(esp_timer_get_time() / 1000));
+    if (prefix < 0 || prefix >= (int)sizeof(line) - 1) {
+        return;
+    }
+    va_list args;
+    va_start(args, fmt);
+    int written = vsnprintf(line + prefix, sizeof(line) - (size_t)prefix - 1, fmt, args);
+    va_end(args);
+    if (written < 0) {
+        return;
+    }
+    size_t length = (size_t)prefix + (size_t)written;
+    if (length > sizeof(line) - 2) {
+        length = sizeof(line) - 2;
+    }
+    line[length++] = '\n';
+
+    if (xSemaphoreTake(log_mutex, 0) != pdTRUE) {
+        return;
+    }
+    while (log_used + length > LOG_BUFFER_SIZE && log_used > 0) {
+        char dropped;
+        do {
+            dropped = log_ring[log_read_pos];
+            log_read_pos = (log_read_pos + 1) % LOG_BUFFER_SIZE;
+            --log_used;
+            ++log_overwritten;
+        } while (log_used > 0 && dropped != '\n');
+    }
+    for (size_t index = 0; index < length; ++index) {
+        log_ring[log_write_pos] = line[index];
+        log_write_pos = (log_write_pos + 1) % LOG_BUFFER_SIZE;
+    }
+    log_used += length;
+    xSemaphoreGive(log_mutex);
+}
+
+static void dump_log_ring(void)
+{
+    static char snapshot[LOG_BUFFER_SIZE];
+    size_t length = 0;
+    uint32_t overwritten = 0;
+    if (xSemaphoreTake(log_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+        length = log_used;
+        overwritten = log_overwritten;
+        for (size_t index = 0; index < length; ++index) {
+            snapshot[index] = log_ring[(log_read_pos + index) % LOG_BUFFER_SIZE];
+        }
+        xSemaphoreGive(log_mutex);
+    }
+    for (size_t offset = 0; offset < length;) {
+        size_t chunk = length - offset;
+        if (chunk > MAX_PAYLOAD) {
+            chunk = MAX_PAYLOAD;
+        }
+        send_frame(LOG, snapshot + offset, chunk);
+        offset += chunk;
+    }
+    uint8_t end[4] = {
+        (uint8_t)(overwritten & 0xff),
+        (uint8_t)((overwritten >> 8) & 0xff),
+        (uint8_t)((overwritten >> 16) & 0xff),
+        (uint8_t)((overwritten >> 24) & 0xff),
+    };
+    send_frame(LOG_END, end, sizeof(end));
+}
+
+static void format_addr(const uint8_t *addr, char *text, size_t size)
+{
+    snprintf(text, size, "%02X:%02X:%02X:%02X:%02X:%02X",
+             addr[0], addr[1], addr[2], addr[3], addr[4], addr[5]);
+}
+
 static bool is_board_test(enum arm_mode mode)
 {
     return mode == BOARD_ECHO || mode == BOARD_LISTEN;
@@ -114,6 +211,7 @@ static void send_frame(enum frame_type type, const void *payload, size_t size)
 
 static void notice(const char *text)
 {
+    board_log("%s", text);
     send_frame(NOTICE, text, strlen(text));
 }
 
@@ -201,10 +299,14 @@ static void connect_next_bonded_peer(void)
     for (int attempt = 0; attempt < count; ++attempt) {
         int index = (bond_cursor + attempt) % count;
         if (esp_hf_client_connect(peers[index]) == ESP_OK) {
+            char addr[18];
+            format_addr(peers[index], addr, sizeof(addr));
+            board_log("connect peer %s (index %d/%d)", addr, index, count);
             bond_cursor = (index + 1) % count;
             return;
         }
     }
+    board_log("connect peer failed for %d bonded device(s)", count);
 }
 
 static void reset_stats(void)
@@ -239,6 +341,11 @@ static void stop_stream(void)
 
 static void finish_call(phone_t *phone)
 {
+    if (phone->managed_call || phone->dial_pending || phone->outbound ||
+        phone->call_active || atomic_load(&streaming)) {
+        board_log("finish_call mode=%d managed=%d call_active=%d audio_rate=%d",
+                  phone->mode, phone->managed_call, phone->call_active, phone->audio_rate);
+    }
     if (is_board_test(phone->mode) && phone->managed_call) {
         phone->armed = false;
         phone->test_used = true;
@@ -251,6 +358,11 @@ static void finish_call(phone_t *phone)
 
 static void disarm(phone_t *phone)
 {
+    if (phone->armed || phone->managed_call || phone->dial_pending || phone->outbound ||
+        atomic_load(&streaming)) {
+        board_log("disarm mode=%d armed=%d managed=%d", phone->mode, phone->armed,
+                  phone->managed_call);
+    }
     phone->armed = false;
     if (phone->managed_call && phone->audio_rate) {
         phone->audio_released = esp_hf_client_disconnect_audio(phone->peer) == ESP_OK;
@@ -354,9 +466,13 @@ static void update_call(phone_t *phone, const hfp_event_t *event, int64_t now)
     switch (event->type) {
     case ESP_HF_CLIENT_PROF_STATE_EVT:
         phone->profile_ready = event->value == ESP_HF_INIT_SUCCESS;
+        board_log("profile state %d ready=%d", event->value, phone->profile_ready);
         break;
-    case ESP_HF_CLIENT_CONNECTION_STATE_EVT:
+    case ESP_HF_CLIENT_CONNECTION_STATE_EVT: {
         phone->next_connect_ms = now + HFP_RETRY_MS;
+        char addr[18];
+        format_addr(event->peer, addr, sizeof(addr));
+        board_log("connection state %d peer %s", event->value, addr);
         if (event->value == ESP_HF_CLIENT_CONNECTION_STATE_SLC_CONNECTED) {
             phone->connected = true;
             memcpy(phone->peer, event->peer, sizeof(phone->peer));
@@ -369,6 +485,7 @@ static void update_call(phone_t *phone, const hfp_event_t *event, int64_t now)
             finish_call(phone);
         }
         break;
+    }
     case ESP_HF_CLIENT_AUDIO_STATE_EVT:
         phone->audio_released = false;
         if (event->value == ESP_HF_CLIENT_AUDIO_STATE_CONNECTED_MSBC) {
@@ -381,19 +498,23 @@ static void update_call(phone_t *phone, const hfp_event_t *event, int64_t now)
                 finish_call(phone);
             }
         }
+        board_log("audio state %d rate=%d", event->value, phone->audio_rate);
         break;
     case ESP_HF_CLIENT_CIND_CALL_EVT:
         if (event->value == ESP_HF_CALL_STATUS_NO_CALLS && phone->call_active) {
             finish_call(phone);
         }
         phone->call_active = event->value == ESP_HF_CALL_STATUS_CALL_IN_PROGRESS;
+        board_log("call status %d active=%d", event->value, phone->call_active);
         break;
     case ESP_HF_CLIENT_CIND_CALL_SETUP_EVT:
+        board_log("call setup %d", event->value);
         if (event->value == ESP_HF_CALL_SETUP_STATUS_INCOMING) {
             if (!phone->ringing && !phone->call_active) {
                 phone->ringing = true;
                 phone->ring_at_ms = now;
                 phone->audio_requested = false;
+                board_log("incoming call ringing");
                 send_frame(RING, NULL, 0);
             }
         } else if (event->value == ESP_HF_CALL_SETUP_STATUS_OUTGOING_DIALING ||
@@ -406,6 +527,7 @@ static void update_call(phone_t *phone, const hfp_event_t *event, int64_t now)
                 phone->audio_requested = false;
                 phone->call_requested_ms = now;
                 phone->dial_pending = false;
+                board_log("managed outbound detected mode=%d", phone->mode);
             } else if (!managed_outbound && phone->mode != BOARD_LISTEN && !phone->call_active) {
                 phone->managed_call = false;
             }
@@ -421,6 +543,7 @@ static void update_call(phone_t *phone, const hfp_event_t *event, int64_t now)
 static void service_call(phone_t *phone, int64_t now)
 {
     if (phone->armed && now >= phone->arm_until_ms) {
+        board_log("arm timeout, test_used=%d", phone->test_used);
         if (is_board_test(phone->mode)) {
             phone->test_used = true;
         }
@@ -428,13 +551,18 @@ static void service_call(phone_t *phone, int64_t now)
     }
     if (phone->connected && phone->call_active && !phone->managed_call &&
         phone->audio_rate && !phone->audio_released) {
-        phone->audio_released = esp_hf_client_disconnect_audio(phone->peer) == ESP_OK;
+        bool released = esp_hf_client_disconnect_audio(phone->peer) == ESP_OK;
+        phone->audio_released = released;
+        if (released) {
+            board_log("unmanaged call, disconnect audio");
+        }
     }
     if (phone->armed && phone->profile_ready && !phone->connected && now >= phone->next_connect_ms) {
         phone->next_connect_ms = now + HFP_RETRY_MS;
         connect_next_bonded_peer();
     }
     if (phone->dial_pending && now - phone->dial_at_ms >= ANSWER_TIMEOUT_MS) {
+        board_log("dial pending timeout");
         phone->dial_pending = false;
         phone->outbound = false;
     }
@@ -445,6 +573,7 @@ static void service_call(phone_t *phone, int64_t now)
                               ? OUTBOUND_TIMEOUT_MS
                               : ANSWER_TIMEOUT_MS;
     if (phone->managed_call && !phone->call_active && now - phone->call_requested_ms >= connect_timeout) {
+        board_log("managed call timeout mode=%d outbound=%d", phone->mode, phone->outbound);
         finish_call(phone);
     }
     if (phone->mode != BOARD_LISTEN && phone->ringing && !phone->managed_call && !phone->call_active &&
@@ -452,6 +581,7 @@ static void service_call(phone_t *phone, int64_t now)
         phone->ringing = false;
         phone->managed_call = esp_hf_client_answer_call() == ESP_OK;
         phone->call_requested_ms = now;
+        board_log("auto answer result=%d", phone->managed_call);
     }
     if (!phone->managed_call || !phone->call_active || atomic_load(&streaming)) {
         return;
@@ -466,8 +596,10 @@ static void service_call(phone_t *phone, int64_t now)
         uint8_t rate[2] = { phone->audio_rate & 0xff, phone->audio_rate >> 8 };
         send_frame(START, rate, sizeof(rate));
         atomic_store(&streaming, true);
+        board_log("stream start mode=%d rate=%d", phone->mode, phone->audio_rate);
     } else if (!phone->audio_requested && now - phone->call_requested_ms >= 700) {
         phone->audio_requested = esp_hf_client_connect_audio(phone->peer) == ESP_OK;
+        board_log("request audio result=%d", phone->audio_requested);
     }
 }
 
@@ -475,6 +607,8 @@ static void handle_serial(phone_t *phone, uint8_t type, const uint8_t *data, siz
 {
     if (type == ARM && size == 1) {
         int64_t now = esp_timer_get_time() / 1000;
+        enum arm_mode old_mode = phone->mode;
+        bool old_armed = phone->armed;
         if (data[0] == DISABLED) {
             disarm(phone);
             phone->mode = DISABLED;
@@ -488,6 +622,9 @@ static void handle_serial(phone_t *phone, uint8_t type, const uint8_t *data, siz
             phone->mode = data[0];
             phone->arm_until_ms = now + BOARD_TEST_TIMEOUT_MS;
             phone->armed = true;
+        }
+        if (phone->mode != old_mode || phone->armed != old_armed) {
+            board_log("arm command=%d mode=%d armed=%d", data[0], phone->mode, phone->armed);
         }
         uint8_t status = (phone->connected ? 1 : 0) | (phone->armed ? 2 : 0) |
                          (is_board_test(phone->mode) ? 4 : 0) | (phone->mode == BOARD_LISTEN ? 8 : 0);
@@ -551,8 +688,13 @@ static void handle_serial(phone_t *phone, uint8_t type, const uint8_t *data, siz
             notice("HANGUP_ERR");
         }
     } else if (type == LIST_BONDS && size == 0) {
+        board_log("list bonds requested");
         send_bond_list();
+    } else if (type == DUMP_LOG && size == 0) {
+        board_log("dump log requested");
+        dump_log_ring();
     } else if (type == CLEAR_BONDS && size == 0) {
+        board_log("clear bonds requested");
         disarm(phone);
         if (phone->connected) {
             esp_hf_client_disconnect(phone->peer);
@@ -643,18 +785,22 @@ static void bluetooth_init(void)
     ESP_ERROR_CHECK(esp_hf_client_init());
     ESP_ERROR_CHECK(esp_bt_gap_set_scan_mode(ESP_BT_CONNECTABLE, ESP_BT_GENERAL_DISCOVERABLE));
     load_last_peer_index();
+    board_log("bluetooth initialized, bond_cursor=%d", bond_cursor);
 }
 
 void app_main(void)
 {
+    log_mutex = xSemaphoreCreateMutex();
     events = xQueueCreate(24, sizeof(hfp_event_t));
     captured_pcm = xStreamBufferCreate(8192, 1);
     playback_pcm = xStreamBufferCreate(16384, 1);
-    configASSERT(events && captured_pcm && playback_pcm);
+    configASSERT(log_mutex && events && captured_pcm && playback_pcm);
+    board_log("boot reset_reason=%d log_ring=%d", (int)esp_reset_reason(), LOG_BUFFER_SIZE);
 
     ESP_ERROR_CHECK(uart_driver_install(UART_NUM_0, 8192, 8192, 0, NULL, 0));
     ESP_ERROR_CHECK(uart_set_baudrate(UART_NUM_0, SERIAL_BAUD));
     bluetooth_init();
+    board_log("firmware ready");
 
     phone_t phone = { 0 };
     uint8_t bytes[MAX_PAYLOAD];
