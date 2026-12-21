@@ -390,6 +390,8 @@ class TtsSession:
                 if isinstance(data, dict) and data.get("audio"):
                     pcm = bytes.fromhex(data["audio"])
                     if pcm:
+                        if self.call.tts_first_at is None and self.call.turn_started is not None:
+                            self.call.tts_first_at = time.monotonic()
                         self.call.playback.extend(pcm)
                 if message.get("is_final"):
                     self.finished_chunks += 1
@@ -445,6 +447,10 @@ class MiniMaxCall:
         self.tts_session = None
         self.turn_started = None
         self.first_audio_logged = True
+        self.asr_done_at = None
+        self.llm_first_at = None
+        self.tts_first_at = None
+        self.speculative_asr = None
         self.inbound_instructions = instructions
         self.inbound_greeting = greeting
         self.outbound_instructions = outbound_instructions or instructions
@@ -476,6 +482,7 @@ class MiniMaxCall:
 
     async def close(self):
         self.stopped = True
+        self.cancel_speculation()
         for task in list(self.tasks):
             task.cancel()
         if self.tasks:
@@ -490,7 +497,14 @@ class MiniMaxCall:
         self.tasks.add(task)
         task.add_done_callback(self.tasks.discard)
 
+    def cancel_speculation(self):
+        task = self.speculative_asr
+        self.speculative_asr = None
+        if task is not None and not task.done():
+            task.cancel()
+
     def reset_vad(self):
+        self.cancel_speculation()
         self.inbuf.clear()
         self.pre_roll.clear()
         self.utterance.clear()
@@ -527,6 +541,7 @@ class MiniMaxCall:
                     write_wav(os.path.join(directory, f"call-{self.call_stamp}-up.wav"), bytes(self.uplink), self.rate)
                     log(f"已保存通话录音到 {directory}")
                 self.stopped = True
+                self.cancel_speculation()
                 self.playback.clear()
                 return
             elif kind == CAPTURE and self.rate:
@@ -547,6 +562,8 @@ class MiniMaxCall:
                 return
             speech = self.vad.is_speech(frame, self.rate)
             if speech:
+                if self.speculative_asr is not None:
+                    self.cancel_speculation()
                 if not self.speech_started:
                     self.speech_started = True
                     self.utterance = bytearray()
@@ -562,31 +579,55 @@ class MiniMaxCall:
             elif self.speech_started:
                 self.utterance.extend(frame)
                 self.silence_ms += 20
+                speculate_at = max(100, self.silence_threshold - 200)
+                if (
+                    self.speculative_asr is None
+                    and self.speech_ms >= VAD_MIN_SPEECH_MS
+                    and self.silence_ms >= speculate_at
+                    and not self.stopped
+                ):
+                    pcm = self._utterance_pcm()
+                    task = asyncio.create_task(self.transcribe(pcm))
+                    task.add_done_callback(
+                        lambda done: None if done.cancelled() else done.exception()
+                    )
+                    self.speculative_asr = task
                 if self.silence_ms >= self.silence_threshold:
                     self._finish_utterance()
             else:
                 self.pre_roll.append(frame)
 
-    def _finish_utterance(self):
+    def _utterance_pcm(self):
         trailing = self.silence_ms
         if trailing > 200:
             trim_ms = ((trailing - 200) // 20) * 20
             trim_bytes = trim_ms * self.rate * 2 // 1000
-            pcm = bytes(self.utterance[:-trim_bytes]) if trim_bytes else bytes(self.utterance)
-        else:
-            pcm = bytes(self.utterance)
+            return bytes(self.utterance[:-trim_bytes]) if trim_bytes else bytes(self.utterance)
+        return bytes(self.utterance)
+
+    def _finish_utterance(self):
+        pcm = self._utterance_pcm()
         enough = self.speech_ms >= VAD_MIN_SPEECH_MS
+        asr_task = self.speculative_asr
+        self.speculative_asr = None
         self.reset_vad()
         if enough and not self.stopped:
             self.turn_started = time.monotonic()
             self.first_audio_logged = False
+            self.asr_done_at = None
+            self.llm_first_at = None
+            self.tts_first_at = None
             self.generating = True
-            self.spawn(self._turn(pcm))
+            self.spawn(self._turn(pcm, asr_task))
 
-    async def _turn(self, pcm):
+    async def _turn(self, pcm, asr_task=None):
         before = self.played_bytes
         try:
-            text = await self.transcribe(pcm)
+            if asr_task is not None:
+                text = await asr_task
+            else:
+                text = await self.transcribe(pcm)
+            self.asr_done_at = time.monotonic()
             if not text:
                 log("（未识别到语音）")
                 return
@@ -713,27 +754,40 @@ class MiniMaxCall:
         pending = ""
         reply = ""
         hangup = False
+        first_clause = True
 
         async def flush_text(force=False):
-            nonlocal pending, session
+            nonlocal pending, session, first_clause
             while pending:
                 cut = -1
-                for index, char in enumerate(pending):
-                    if char in "。！？!?；;\n":
-                        cut = index + 1
-                        break
-                if cut < 0 and len(pending) >= 10:
+                if first_clause:
                     for index, char in enumerate(pending):
-                        if char in "，,、：:" and index + 1 >= 8:
+                        if char in "。！？!?；;\n，,、：:":
+                            if char in "，,、：:" and index < 1:
+                                continue
                             cut = index + 1
                             break
-                if cut < 0 and len(pending) >= 32:
-                    last = -1
-                    for index in range(len(pending) - 1, -1, -1):
-                        if pending[index] in "，,、：:":
-                            last = index
+                    if cut < 0 and len(pending.strip()) >= 2:
+                        cut = len(pending)
+                    elif cut < 0 and len(pending) >= 16:
+                        cut = len(pending)
+                else:
+                    for index, char in enumerate(pending):
+                        if char in "。！？!?；;\n":
+                            cut = index + 1
                             break
-                    cut = last + 1 if last >= 0 else len(pending)
+                    if cut < 0 and len(pending) >= 10:
+                        for index, char in enumerate(pending):
+                            if char in "，,、：:" and index + 1 >= 8:
+                                cut = index + 1
+                                break
+                    if cut < 0 and len(pending) >= 32:
+                        last = -1
+                        for index in range(len(pending) - 1, -1, -1):
+                            if pending[index] in "，,、：:":
+                                last = index
+                                break
+                        cut = last + 1 if last >= 0 else len(pending)
                 if cut < 0:
                     if force and pending:
                         cut = len(pending)
@@ -746,6 +800,7 @@ class MiniMaxCall:
                 if session is None:
                     session = await self.ensure_tts()
                 await session.send_text(chunk)
+                first_clause = False
 
         async for kind, value in self.stream_llm():
             if kind == "tool":
@@ -753,6 +808,8 @@ class MiniMaxCall:
                     hangup = True
                 continue
             delta = value
+            if self.llm_first_at is None:
+                self.llm_first_at = time.monotonic()
             reply += delta
             pending += delta
             await flush_text()
@@ -790,7 +847,17 @@ class MiniMaxCall:
                         self.next_play_time = now + (0.015 if self.rate == 16000 else 0.008)
                         if not self.first_audio_logged and self.turn_started is not None:
                             self.first_audio_logged = True
-                            log(f"首段语音回传耗时 {int((time.monotonic() - self.turn_started) * 1000)} ms")
+                            sent_at = time.monotonic()
+                            stages = []
+                            for label, stamp in (
+                                ("ASR完成", self.asr_done_at),
+                                ("LLM首字", self.llm_first_at),
+                                ("TTS首包", self.tts_first_at),
+                            ):
+                                if stamp is not None:
+                                    stages.append(f"{label} {int((stamp - self.turn_started) * 1000)} ms")
+                            detail = f"（{'，'.join(stages)}）" if stages else ""
+                            log(f"首段语音回传耗时 {int((sent_at - self.turn_started) * 1000)} ms{detail}")
                         self.played_bytes += len(chunk)
                         if self.record_dir:
                             self.uplink.extend(chunk)
