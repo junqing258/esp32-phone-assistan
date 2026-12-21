@@ -86,6 +86,12 @@ static StreamBufferHandle_t playback_pcm;
 static atomic_bool streaming;
 static atomic_int stream_mode;
 static atomic_bool board_audio_received;
+static atomic_uint tx_underruns;
+static atomic_uint tx_underrun_bytes;
+static atomic_uint play_drops;
+static atomic_uint capture_drops;
+static atomic_uint serial_resyncs;
+static atomic_int last_play_ms;
 static int bond_cursor;
 
 static bool is_board_test(enum arm_mode mode)
@@ -201,11 +207,32 @@ static void connect_next_bonded_peer(void)
     }
 }
 
+static void reset_stats(void)
+{
+    atomic_store(&tx_underruns, 0);
+    atomic_store(&tx_underrun_bytes, 0);
+    atomic_store(&play_drops, 0);
+    atomic_store(&capture_drops, 0);
+    atomic_store(&serial_resyncs, 0);
+    atomic_store(&last_play_ms, (int)(esp_timer_get_time() / 1000) - 1000);
+}
+
+static void report_stats(void)
+{
+    char text[128];
+    snprintf(text, sizeof(text), "STAT underrun=%u/%u playdrop=%u rxdrop=%u resync=%u",
+             atomic_load(&tx_underruns), atomic_load(&tx_underrun_bytes),
+             atomic_load(&play_drops), atomic_load(&capture_drops),
+             atomic_load(&serial_resyncs));
+    notice(text);
+}
+
 static void stop_stream(void)
 {
     if (atomic_exchange(&streaming, false)) {
         xStreamBufferReset(captured_pcm);
         xStreamBufferReset(playback_pcm);
+        report_stats();
         send_frame(STOP, NULL, 0);
     }
 }
@@ -252,6 +279,8 @@ static void receive_pcm(const uint8_t *pcm, uint32_t length)
                 if (mode == BOARD_ECHO) {
                     atomic_store(&board_audio_received, true);
                 }
+            } else {
+                atomic_fetch_add(&capture_drops, 1);
             }
         }
     }
@@ -263,6 +292,13 @@ static uint32_t transmit_pcm(uint8_t *pcm, uint32_t length)
     size_t count = 0;
     if (atomic_load(&streaming)) {
         count = xStreamBufferReceive(playback_pcm, pcm, length, 0);
+        if (count < length) {
+            int now = (int)(esp_timer_get_time() / 1000);
+            if ((int)(now - atomic_load(&last_play_ms)) < 100) {
+                atomic_fetch_add(&tx_underruns, 1);
+                atomic_fetch_add(&tx_underrun_bytes, (unsigned)(length - count));
+            }
+        }
     }
     memset(pcm + count, 0, length - count);
     return length;
@@ -426,6 +462,7 @@ static void service_call(phone_t *phone, int64_t now)
         phone->audio_reported = false;
         atomic_store(&board_audio_received, false);
         atomic_store(&stream_mode, phone->mode);
+        reset_stats();
         uint8_t rate[2] = { phone->audio_rate & 0xff, phone->audio_rate >> 8 };
         send_frame(START, rate, sizeof(rate));
         atomic_store(&streaming, true);
@@ -455,10 +492,16 @@ static void handle_serial(phone_t *phone, uint8_t type, const uint8_t *data, siz
         uint8_t status = (phone->connected ? 1 : 0) | (phone->armed ? 2 : 0) |
                          (is_board_test(phone->mode) ? 4 : 0) | (phone->mode == BOARD_LISTEN ? 8 : 0);
         send_frame(STATUS, &status, sizeof(status));
-    } else if (type == PLAY && size && size % 2 == 0 && atomic_load(&streaming) &&
-               atomic_load(&stream_mode) == HOST_AUDIO &&
-               size <= xStreamBufferSpacesAvailable(playback_pcm)) {
-        xStreamBufferSend(playback_pcm, data, size, 0);
+    } else if (type == PLAY) {
+        if (size && size % 2 == 0 && atomic_load(&streaming) &&
+            atomic_load(&stream_mode) == HOST_AUDIO) {
+            if (size <= xStreamBufferSpacesAvailable(playback_pcm)) {
+                xStreamBufferSend(playback_pcm, data, size, 0);
+                atomic_store(&last_play_ms, (int)(esp_timer_get_time() / 1000));
+            } else {
+                atomic_fetch_add(&play_drops, 1);
+            }
+        }
     } else if (type == DIAL) {
         if (size == 0 || size >= 32) {
             notice("DIAL_BAD_SIZE");
@@ -553,6 +596,9 @@ static void parse_serial(phone_t *phone, const uint8_t *bytes, size_t length)
     for (size_t index = 0; index < length; ++index) {
         const uint8_t byte = bytes[index];
         if (used < sizeof(magic) && byte != magic[used]) {
+            if (used > 0) {
+                atomic_fetch_add(&serial_resyncs, 1);
+            }
             used = byte == magic[0] ? 1 : 0;
             frame[0] = magic[0];
             continue;
@@ -602,11 +648,11 @@ static void bluetooth_init(void)
 void app_main(void)
 {
     events = xQueueCreate(24, sizeof(hfp_event_t));
-    captured_pcm = xStreamBufferCreate(4096, 1);
-    playback_pcm = xStreamBufferCreate(8192, 1);
+    captured_pcm = xStreamBufferCreate(8192, 1);
+    playback_pcm = xStreamBufferCreate(16384, 1);
     configASSERT(events && captured_pcm && playback_pcm);
 
-    ESP_ERROR_CHECK(uart_driver_install(UART_NUM_0, 4096, 4096, 0, NULL, 0));
+    ESP_ERROR_CHECK(uart_driver_install(UART_NUM_0, 8192, 8192, 0, NULL, 0));
     ESP_ERROR_CHECK(uart_set_baudrate(UART_NUM_0, SERIAL_BAUD));
     bluetooth_init();
 

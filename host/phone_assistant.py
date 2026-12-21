@@ -184,6 +184,7 @@ class RealtimeCall:
         self.rate = 0
         self.hangup_pending = False
         self.play_deadline = 0.0
+        self.next_play_time = 0.0
         self.to_model_state = None
         self.to_phone_state = None
         self.playback = bytearray()
@@ -295,20 +296,25 @@ class RealtimeCall:
                 size = self.rate // 50 * 2  # 20 ms of PCM16 at the negotiated HFP rate.
                 if self.play_deadline < now:
                     self.play_deadline = now
-                while self.playback and self.play_deadline < now + 0.1:
+                lead = self.play_deadline - now
+                if lead < 0.25 and (lead < 0.06 or now >= self.next_play_time):
                     chunk = bytes(self.playback[:size])
                     del self.playback[:size]
                     if len(chunk) % 2:
                         chunk = chunk[:-1]
                     if chunk:
                         self.link.send(PLAY, chunk)
+                        # Allow a short initial burst to absorb serial latency,
+                        # then stay below the 460800-bps UART limit (~46 KB/s)
+                        # so the ESP32 receive buffer does not overflow.
+                        self.next_play_time = now + (0.015 if self.rate == 16000 else 0.008)
                     self.play_deadline += 0.02
             if self.hangup_pending and not self.generating and not self.playback:
                 self.hangup_pending = False
                 await asyncio.sleep(0.8)
                 self.link.send(HANGUP)
                 log("已请求挂断电话")
-            await asyncio.sleep(0.01)
+            await asyncio.sleep(0.005)
 
 
 class TtsSession:
@@ -453,6 +459,7 @@ class MiniMaxCall:
         self.stopped = False
         self.hangup_after_turn = False
         self.play_deadline = 0.0
+        self.next_play_time = 0.0
         self.history = [{"role": "system", "content": instructions}]
         self.vad = webrtcvad.Vad(2)
         self.inbuf = bytearray()
@@ -767,13 +774,18 @@ class MiniMaxCall:
                 size = self.rate // 50 * 2
                 if self.play_deadline < now:
                     self.play_deadline = now
-                while self.playback and self.play_deadline < now + 0.1:
+                lead = self.play_deadline - now
+                if lead < 0.25 and (lead < 0.06 or now >= self.next_play_time):
                     chunk = bytes(self.playback[:size])
                     del self.playback[:size]
                     if len(chunk) % 2:
                         chunk = chunk[:-1]
                     if chunk:
                         self.link.send(PLAY, chunk)
+                        # Allow a short initial burst to absorb serial latency,
+                        # then stay below the 460800-bps UART limit (~46 KB/s)
+                        # so the ESP32 receive buffer does not overflow.
+                        self.next_play_time = now + (0.015 if self.rate == 16000 else 0.008)
                         if not self.first_audio_logged and self.turn_started is not None:
                             self.first_audio_logged = True
                             log(f"首段语音回传耗时 {int((time.monotonic() - self.turn_started) * 1000)} ms")
@@ -781,7 +793,7 @@ class MiniMaxCall:
                         if self.record_dir:
                             self.uplink.extend(chunk)
                     self.play_deadline += 0.02
-            await asyncio.sleep(0.01)
+            await asyncio.sleep(0.005)
 
 
 async def run_until_first(*operations):
