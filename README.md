@@ -1,0 +1,267 @@
+# LyraT 电话助手
+
+绑定手机 SIM 卡来电的 AI 电话助手原型。手机与 ESP32-LyraT-Mini V1.2 通过经典蓝牙 HFP 配对，开发板通过 UART 把双向通话音频交给 Mac；Mac 使用 MiniMax M Plan 或 OpenAI Realtime 完成语音识别、对话和语音合成，再把回复音频送回开发板。
+
+当前原型支持：
+
+- 来电自动接听，AI 先自我介绍再与来电方对话
+- 开发板主动拨号，用于单手机或测试号码联调
+- 来电和主动外呼中，对方说再见或要求挂断时，AI 先道别再通过 HFP 挂断电话
+- 本地回声、板上回声、拨出下行音频检测等分阶段诊断模式
+- MiniMax 模式保存每通电话的上下行 WAV 录音
+
+## 系统结构
+
+```text
+手机 SIM 卡来电
+      │ 经典蓝牙 HFP（SCO 音频，mSBC 16 kHz）
+      ▼
+ESP32-LyraT-Mini（HFP Client，HCI 音频路径）
+      │ USB UART，460800 bps，自定义 PH 帧
+      ▼
+Mac phone_assistant.py
+      ├─ MiniMax：VAD → asr-1.0 → DeepSeek-Flash → speech-2.8-turbo（PCM 流式）
+      └─ OpenAI Realtime（可选）
+```
+
+华硕 USB-BT500 在当前链路中未使用：手机直接与 ESP32 自带蓝牙配对，Mac 只通过 USB 串口收发音频。
+
+## 硬件与接线
+
+- 板子上方的 Micro-USB 口标为 `POWER`，接供电并打开板上电源开关。
+- 下方的 Micro-USB 口标为 `UART`，用支持数据传输的线接 Mac。当前识别为 `/dev/cu.usbserial-130`，重新插拔后编号可能变化，可用 `ls /dev/cu.usbserial-*` 确认。
+- 建议 UART 直连 Mac 的 USB 口，避免经过不稳定的 Hub；串口在 USB 层反复重新枚举时先检查线材和接口。
+- 手机上的蓝牙设备名称为 **LyraT Phone Assistant**。有「通话音频」开关的手机需要开启它。板端与手机直连。
+- 开发板复位或重连后，如果终端一直显示「等待手机连接 LyraT Phone Assistant」，在手机蓝牙设置里点一下该设备即可重新建立 HFP 连接。
+- 开发板支持保存多个已配对设备：武装后按顺序轮询已配对设备尝试连接，并优先重连上一次连接成功的设备。可用 `--bonds` 查看配对列表，用 `--clear-bonds` 清除全部配对。
+
+## 编译与烧录固件
+
+固件使用 ESP-IDF **v5.4.4**，目标 `esp32`，板上闪存为 8 MB。HFP 音频走 HCI 路径，由开发板通过 UART 交给 Mac。进入已激活 ESP-IDF 工具链的终端：
+
+```sh
+cd firmware
+idf.py set-target esp32
+idf.py build
+```
+
+烧录前确认已备份原厂固件。本项目的备份位于 `backups/lyrat-mini-before-prototype-20261221-234036.bin`，并附带 SHA-256 校验文件。烧录和运行 Mac 助手期间关闭占用该串口的监视器：
+
+```sh
+idf.py -p /dev/cu.usbserial-130 flash
+```
+
+## Mac 端环境
+
+以下命令在项目根目录运行：
+
+```sh
+python3.12 -m venv .venv
+.venv/bin/python -m pip install -r host/requirements.txt
+```
+
+依赖包括 `pyserial`、`websockets`、`httpx`、`webrtcvad-wheels`；Python 3.12 自带 `audioop`。
+
+## 配置 AI 服务
+
+### MiniMax M Plan
+
+在 [MiniMax 开放平台](https://platform.minimax.cn) → 订阅管理 → M Plan 复制**订阅 Key**（`sk-cp-` 开头），设置到本机环境变量（不要提交到仓库）：
+
+```sh
+export MINIMAX_API_KEY="sk-cp-..."
+```
+
+MiniMax 模式使用：
+
+- 语音识别：`asr-1.0`（`/v1/speech_to_text`）
+- 语言模型：默认 `DeepSeek-Flash`（M Plan 内的 DeepSeek V4.1 Flash，关闭思考以降低延迟），可用 `--model` 或 `MINIMAX_MODEL` 覆盖为 `MiniMax-M3.1-Flash` / `MiniMax-M4` 等
+- 语音合成：默认 `speech-2.8-turbo`，使用 WebSocket 流式接口（`wss://api.minimax.cn/ws/v1/t2a_v2`）并在整通电话内复用连接，按标点把 LLM 增量文本切成分句尽早送出，流式输出 16 kHz / 8 kHz PCM
+- 音色：默认 `Chinese_casual_guide_nv1`，可用 `--voice` 或 `MINIMAX_VOICE` 覆盖
+
+MiniMax 目前没有端到端 Realtime 语音 API，因此采用分段式流水线。默认 VAD 静音等待为 500 ms，可用 `--silence-ms` 调整；本地模拟测试中从 VAD 结束到首段语音回传约 1.2 秒，加上静音等待合计约 1.7 秒（实际以通话日志中的「首段语音回传耗时」为准）。
+
+### OpenAI Realtime（可选）
+
+设置 `OPENAI_API_KEY` 后可使用原有的 Realtime 语音模式。默认模型 `gpt-realtime-2.1`、音色 `marin`，可用 `--model`、`--voice` 覆盖。
+
+服务商默认按环境变量自动选择；如果同时配置了两个 Key，请显式加 `--provider minimax` 或 `--provider openai`。
+
+## 启动与停止
+
+### 启动
+
+1. 接好 `POWER` 和 `UART`，打开板上电源开关。
+2. 手机蓝牙连接 `LyraT Phone Assistant`，并打开「通话音频」。
+3. 确认串口：`ls /dev/cu.usbserial-*`，下面命令按实际串口替换 `/dev/cu.usbserial-130`。
+4. 配置 Key（例如已写入 `~/.zshrc` 时先执行 `source ~/.zshrc`），然后选择模式启动：
+
+```sh
+# 来电自动接听
+.venv/bin/python host/phone_assistant.py --port /dev/cu.usbserial-130 --auto-answer --provider minimax
+
+# 主动外呼测试
+.venv/bin/python host/phone_assistant.py --port /dev/cu.usbserial-130 --call 10010 --provider minimax
+```
+
+启动成功后终端会显示「MiniMax 语音已就绪」（或「实时语音已就绪」）以及「HFP 已连接，自动接听已启用」。需要后台运行时：
+
+```sh
+nohup .venv/bin/python host/phone_assistant.py --port /dev/cu.usbserial-130 --auto-answer --provider minimax \
+  > phone_assistant.log 2>&1 &
+```
+
+### 停止
+
+- 前台运行：按 `Ctrl+C`。
+- 后台运行：`pkill -f "host/phone_assistant.py"`，或先找到 PID 再 `kill <PID>`。
+- 停止后 Mac 不再发送心跳，开发板约 1.5 秒后自动解除武装并断开受管通话音频；串口会释放。
+- `--call` 外呼模式在通话结束或被 AI 挂断后会自动退出。
+
+## 运行模式
+
+```sh
+# 只检查配对和 HFP 状态
+.venv/bin/python host/phone_assistant.py --port /dev/cu.usbserial-130 --probe
+
+# 本地回声：自动接听，把通话音频直接回传
+.venv/bin/python host/phone_assistant.py --port /dev/cu.usbserial-130 --echo
+
+# 板上单次回声（90 秒测试窗口）
+.venv/bin/python host/phone_assistant.py --port /dev/cu.usbserial-130 --board-echo
+
+# 手动拨出电话时检测下行音频
+.venv/bin/python host/phone_assistant.py --port /dev/cu.usbserial-130 --board-listen
+
+# 来电自动接听（AI 对话）
+.venv/bin/python host/phone_assistant.py --port /dev/cu.usbserial-130 --auto-answer --provider minimax
+
+# 开发板主动拨号（AI 对话），--purpose 指定外呼来意
+.venv/bin/python host/phone_assistant.py --port /dev/cu.usbserial-130 --call 10010 --purpose "确认对方明天下午三点是否有空参加线上会议" --provider minimax
+
+# 同时启用：启动后先外呼一次，通话结束后继续自动接听来电
+.venv/bin/python host/phone_assistant.py --port /dev/cu.usbserial-130 --auto-answer --call 10010 --provider minimax
+
+# MiniMax 模式保存每通电话上下行录音
+.venv/bin/python host/phone_assistant.py --port /dev/cu.usbserial-130 --auto-answer --provider minimax --record recordings
+
+# 调整 VAD 静音阈值（默认 500 ms；调小可降低延迟，但过小可能截断句子）
+.venv/bin/python host/phone_assistant.py --port /dev/cu.usbserial-130 --auto-answer --provider minimax --silence-ms 500
+
+# 查看开发板已配对设备
+.venv/bin/python host/phone_assistant.py --port /dev/cu.usbserial-130 --bonds
+
+# 断开当前连接并清除开发板全部蓝牙配对（之后需要重新配对手机）
+.venv/bin/python host/phone_assistant.py --port /dev/cu.usbserial-130 --clear-bonds
+```
+
+换手机时，如果之前已经配过其他手机，可先运行 `--clear-bonds` 清除旧配对，再用新手机配对 `LyraT Phone Assistant`。安卓手机同样支持：配对后请在蓝牙设备详情中打开「通话音频 / 手机音频」开关。
+
+`--auto-answer` 运行时也可以在终端直接输入电话号码并回车主动外呼，同时保持来电自动接听。串口是独占的，不要同时启动两个 `phone_assistant.py` 进程。
+
+终端出现「MiniMax 语音已就绪」（或「实时语音已就绪」）和「自动接听已启用」后即可拨打电话。板端诊断信息会以 `[板端] CALL 1`、`[板端] SETUP 1`、`[板端] AUDIO 3`、`[板端] DIAL_OK`、`[板端] HANGUP_OK` 等形式输出。
+
+## 本次测试记录（2026-12-21 至 2026-12-22）
+
+### 1. 串口与 HFP 配对
+
+- 确认 Mac 通过 CP2102N 识别开发板，串口为 `/dev/cu.usbserial-130`。
+- 原机 8 MB 闪存已备份并通过 SHA-256 校验，随后烧录原型固件。
+- 修复蓝牙控制器与 HFP 音频路径不一致的问题：蓝牙控制器改为 HCI 数据路径，与 HFP 配置一致，使通话 PCM 能经 UART 送到 Mac。
+- 手机配对 `LyraT Phone Assistant` 后，终端显示「HFP 已连接」。
+
+### 2. 拨出通话下行检测
+
+- 运行 `--board-listen`，手机手动拨打 `10010`。
+- 结果：终端输出「通话已接通，HFP 16 kHz」和「开发板检测到拨出通话的下行音频」，确认 `手机 → 蓝牙 SCO → ESP32 → USB 串口 → Mac` 下行链路打通。
+
+### 3. MiniMax 接口与模拟通话验证
+
+- 使用 `MINIMAX_API_KEY` 分别验证 `chat/completions`、`speech_to_text` 和 `t2a_v2` WebSocket。
+- 用模拟通话音频跑通完整链路：VAD 切句 → ASR 识别 → LLM 生成回复 → TTS 流式 PCM → 写回 `PLAY` 帧。
+- 测试结果示例：
+  - ASR：「你好，请问是张先生吗？我想咨询一下话费套餐。」
+  - 助手：「您好，我是 AI 电话助手，很高兴为您服务。请问您想咨询哪方面的资费套餐？」
+- 语义理解与回复生成默认模型后续切换为 `DeepSeek-Flash`（关闭思考以降低延迟），已验证流式首字约 0.7–0.8 秒，且能正常调用 `hangup_call` 工具；需要时仍可用 `--model` 切回 `MiniMax-M3.1-Flash` 或 `MiniMax-M4`。
+
+### 4. 开发板主动拨号 AI 对话
+
+- 固件增加 `DIAL` 帧，Mac 通过 `--call <号码>` 在 HFP 连接后发送拨号指令。
+- 首次测试发现收到 `SETUP 3`（拨号振铃）时固件误清 `managed_call`，导致音频刚连接就被断开；修正状态判断后重新烧录。
+- 拨打 `10010`：接通 HFP 16 kHz，ASR 识别「你好，欢迎致电中国联通。」，AI 成功生成并回传回复语音；录音转写确认下行与上行音频内容。
+- 使用测试手机号码进行真实双向通话：
+  - AI 开场白成功回传：「您好，我是 AI 电话助手，这是一通测试通话，请问能听到我说话吗？」
+  - 对方回复「能听到」，ASR 识别后 AI 回复「好的，测试通话目前正常，请问还有什么需要帮忙？」
+  - 发现并修复 TTS 末尾不足 20 ms 的音频分片导致播放无法结束、AI 一直处于“说话中”而忽略对方的问题；修复后 AI 播报完成会继续监听。
+- 主动外呼挂断测试（`--call <测试号码>`）：
+  - 开发板拨出后接通 HFP 16 kHz，AI 开场白回传 179444 字节；
+  - 对方说「没事了，你挂掉吧。」，AI 回复「好的，再见。」并回传 44582 字节语音；
+  - 板端输出 `[板端] HANGUP_OK`，随后 `AUDIO 0`、`通话音频已断开`，外呼程序正常退出；
+  - 期间一次短暂噪声被 VAD 切出并识别为空，程序输出「（未识别到语音）」后继续监听，不影响对话。
+- 默认模型 `DeepSeek-Flash` 主动外呼测试：
+  - 接通 HFP 16 kHz，AI 开场白回传 179444 字节；
+  - 对方：「你是大模型吗」→ 助手：「是的，我是基于大语言模型的 AI 电话助手。」（约 1 秒回复）
+  - 对方：「你用的什么模型？」→ 助手：「这个我不太方便透露具体型号，不过我可以正常和您对话。」
+  - 对方：「OK，那你挂了吧。」→ 助手：「好的，再见。」→ 回传 47184 字节 → `[板端] HANGUP_OK` → 通话断开；
+  - 每轮识别到回复约 1–2 秒，可用 `--record DIR` 保存上下行录音核对。
+  - 后续提示词调整：AI 可以表明自己的 AI 身份，但不再提及「测试通话」「测试电话」「演示」等说法。
+  - 外呼可通过 `--purpose TEXT` 指定通话目的；未指定时默认目的为「确认通话清晰，并询问对方有什么需要帮助」，并要求模型不要编造对方背景或过往事项。
+  - `--purpose` 实测（`--purpose "确认对方明天下午三点是否有空参加线上会议"`）：
+    - 助手开场：「您好，我是 AI 电话助手，请问能听到我说话吗？」（未提测试）
+    - 对方：「可以听见」→ 助手：「好的，想跟您确认一下，明天下午三点方便参加线上会议吗？」（直接围绕 `--purpose`，未编造背景）
+    - 对方：「嗯可以」→ 助手：「好的，谢谢您确认，那就不打扰您了。」
+    - 对方：「挂掉吧。」→ 助手：「好的，再见。」→ 回传 48670 字节 → `[板端] HANGUP_OK` → 通话断开
+
+### 5. 来电自动接听与主动挂断
+
+- 运行 `--auto-answer --provider minimax`，用另一部手机拨打绑定 LyraT 的 SIM 卡。
+- 结果：
+  - 终端输出「收到手机来电」并自动接听；
+  - 接通后为 HFP 16 kHz，AI 播放开场白「您好，我是 AI 电话助手，请问有什么可以帮您？」；
+  - 对方说话后能完成多轮问答，例如对方说「我收到电话了，你能挂掉电话吗？」，AI 正常识别并回复。
+- 增加主动挂断：
+  - 固件新增 `HANGUP` 帧，发送 HFP `AT+CHUP`；
+  - AI 增加 `hangup_call` 工具，仅当对方明确说再见或要求挂断时调用；
+  - AI 先播报道别语，等待约 0.8 秒让板上播放缓冲播完，再发送挂断指令。
+- 实测对方说「你没事了，你可以挂掉吗？」：
+  - AI 回复「好的，再见。」并回传 47184 字节语音；
+  - 板端输出 `[板端] HANGUP_OK`；
+  - 随后 `AUDIO 0`、`通话音频已断开`，通话由开发板主动挂断，自动接听程序重新进入等待状态。
+
+### 测试中遇到并解决的问题
+
+| 现象 | 原因 | 处理 |
+| --- | --- | --- |
+| 串口每隔几秒断开并重新枚举 | CP2102N 在 USB 层掉线，线材或 Hub 不稳定 | 更换 USB 口/线材，直连 Mac 后恢复稳定 |
+| 拨出通话刚接通就断开 | `SETUP 3` 事件误清出站 `managed_call`，固件主动断开音频 | 区分出站受管通话，修正状态判断 |
+| AI 说完开场白后不再响应 | TTS 尾包不足 20 ms，播放等待与发送条件互相等待 | 播放任务直接发送剩余尾包，播完再恢复监听 |
+| 开发板复位后手机不自动连回 HFP | 手机端未主动重连 | 在手机蓝牙设置里点一下 `LyraT Phone Assistant` |
+| 10010 语音菜单停顿较长导致轮次切分 | 固定 800 ms 静音阈值会切在 IVR 句间停顿 | 实际人工通话可用；IVR 仅用于链路验证 |
+
+## 延迟优化
+
+当前已做的优化：
+
+- VAD 静音阈值从 800 ms 降到 500 ms（`--silence-ms` 可调），减少等待对方说完的时间
+- ASR 前裁剪尾部多余静音，减少上传音频长度
+- TTS 在一通电话内复用同一条 WebSocket 连接，并按标点把 LLM 增量文本切成分句尽早送出，省去每轮重连和 `task_start`，也让首段语音更早开始播放
+- AI 播报结束后的监听恢复等待从 250 ms 降到 100 ms
+- 日志会输出「首段语音回传耗时 X ms」，便于观察实际延迟
+
+优化后外呼实测（`--purpose "确认对方明天下午三点是否有空参加线上会议"`）：首段语音回传耗时 1484 ms、1478 ms、1414 ms、2191 ms（该值不含 500 ms 静音等待；加上后通常约 1.9–2.0 秒），比中间的双向 TTS 版本（1631–1994 ms）降低约 200–500 ms。该通电话在对话结束时由 AI 道别后主动挂断（`HANGUP_OK`）。
+
+后续可继续优化的方向：本地/流式 ASR 替代文件式 ASR、更快的端点检测、支持打断（全双工）。
+
+## 已知限制
+
+- 原型为半双工轮次对话：AI 播报时会暂停向模型上传对方音频，不支持打断。
+- MiniMax 分段式流水线延迟高于 OpenAI Realtime，受 VAD 静音等待（默认 500 ms）、ASR、LLM 和 TTS 影响。
+- 目前没有 DTMF 按键发送能力，无法操作需要按键的语音菜单。
+- AI 只在对方明确表示结束通话或要求挂断时调用 `hangup_call`，不会在其他情况下主动挂断。
+
+## 排查
+
+- 确认当前串口：`ls /dev/cu.usbserial-*`
+- 确认手机蓝牙页中 `LyraT Phone Assistant` 已连接，并打开「通话音频」。
+- 观察终端 `[板端]` 诊断信息：`SETUP 2/3` 表示拨号中，`CALL 1` 表示通话中，`AUDIO 3` 表示 mSBC 音频已连接。
+- MiniMax 模式加 `--record recordings`，结束后会保存 `call-<时间>-down.wav` 和 `call-<时间>-up.wav`，可用 ASR 或播放器核对双向内容。
