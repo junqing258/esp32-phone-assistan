@@ -60,7 +60,7 @@ python3.12 -m venv .venv
 .venv/bin/python -m pip install -r host/requirements.txt
 ```
 
-依赖包括 `pyserial`、`websockets`、`httpx`、`webrtcvad-wheels`；Python 3.12 自带 `audioop`。
+依赖包括 `pyserial`、`websockets`、`httpx`、`webrtcvad-wheels`、`sherpa-onnx`；Python 3.12 自带 `audioop`。
 
 ## 配置 AI 服务
 
@@ -74,12 +74,31 @@ export MINIMAX_API_KEY="sk-cp-..."
 
 MiniMax 模式使用：
 
-- 语音识别：`asr-1.0`（`/v1/speech_to_text`）
+- 语音识别：默认优先使用本机 SenseVoice（见下节）；本机不可用时回退到 MiniMax `asr-1.0`（`/v1/speech_to_text`），也可用 `--asr minimax` / `--asr local` 强制选择
 - 语言模型：默认 `DeepSeek-Flash`（M Plan 内的 DeepSeek V4.1 Flash，关闭思考以降低延迟），可用 `--model` 或 `MINIMAX_MODEL` 覆盖为 `MiniMax-M3.1-Flash` / `MiniMax-M4` 等
 - 语音合成：默认 `speech-2.8-turbo`，使用 WebSocket 流式接口（`wss://api.minimax.cn/ws/v1/t2a_v2`）并在整通电话内复用连接，按标点把 LLM 增量文本切成分句尽早送出，流式输出 16 kHz / 8 kHz PCM
 - 音色：默认 `Chinese_casual_guide_nv1`，可用 `--voice` 或 `MINIMAX_VOICE` 覆盖
 
-MiniMax 目前没有端到端 Realtime 语音 API，因此采用分段式流水线。默认 VAD 静音等待为 500 ms，可用 `--silence-ms` 调整；本地模拟测试中从 VAD 结束到首段语音回传约 1.2 秒，加上静音等待合计约 1.7 秒（实际以通话日志中的「首段语音回传耗时」为准）。
+MiniMax 目前没有端到端 Realtime 语音 API，因此采用分段式流水线。默认 VAD 静音等待为 500 ms，可用 `--silence-ms` 调整。
+
+### 本地语音识别（SenseVoice）
+
+`--asr auto`（默认）在检测到本地模型时优先使用 SenseVoice，否则回退 MiniMax ASR。首次使用需要安装 Python 依赖并下载 int8 ONNX 模型：
+
+```sh
+# 已随 host/requirements.txt 安装 sherpa-onnx；若手工安装：
+# .venv/bin/python -m pip install sherpa-onnx
+
+mkdir -p ~/.cache/sensevoice
+curl -L -o ~/.cache/sensevoice/model.int8.onnx \
+  https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/model.int8.onnx
+curl -L -o ~/.cache/sensevoice/tokens.txt \
+  https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/tokens.txt
+```
+
+模型和 tokens 路径也可通过 `--sensevoice-model` / `--sensevoice-tokens`，或环境变量 `SENSEVOICE_MODEL` / `SENSEVOICE_TOKENS` 指定。SenseVoice 支持中文、英文、日文、韩文和粤语，单句推理约 20–120 ms；很短的英文词会自动用英文模式重试一次。
+
+之前也测试过 whisper.cpp 的 `ggml-small` 模型：速度快，但在手机窄带语音上的中文识别错误明显偏多（例如把“能听到”识别成其他内容、短句语种判断错误），因此本地 ASR 最终选用 SenseVoice。
 
 ### OpenAI Realtime（可选）
 
@@ -293,20 +312,22 @@ nohup .venv/bin/python host/phone_assistant.py --port /dev/cu.usbserial-130 --au
 - AI 播报结束后的监听恢复等待从 250 ms 降到 100 ms
 - 日志输出「首段语音回传耗时 X ms」，并附带分阶段时间戳：
   ```text
-  首段语音回传耗时 943 ms（ASR完成 364 ms，LLM首字 783 ms，TTS首包 943 ms）
+  首段语音回传耗时 810 ms（ASR完成 0 ms，LLM首字 529 ms，TTS首包 806 ms）
   ```
   各时间点均相对于 VAD 判定说完的时刻，不含前面 500 ms 的静音等待。
+- **本地 SenseVoice ASR**：单句推理约 20–120 ms；配合提前 300 ms 启动识别，通常在 VAD 500 ms 静音结束前就已完成，因此日志中 `ASR完成` 为 0 ms
 
 外呼实测（`--purpose "确认对方明天下午三点是否有空参加线上会议"`）：
 
-- 早期优化版本：首段语音回传耗时 1484 ms、1478 ms、1414 ms、2191 ms
-- 加入提前 ASR 与首句尽早合成后：943 ms（ASR完成 364 ms，LLM首字 783 ms，TTS首包 943 ms）和 1862 ms（ASR完成 1321 ms，LLM首字 1654 ms，TTS首包 1856 ms）
+- 早期版本（MiniMax ASR）：首段语音回传耗时 1484 ms、1478 ms、1414 ms、2191 ms
+- 加入提前 ASR 与首句尽早合成后（MiniMax ASR）：943 ms 和 1862 ms，波动主要来自 MiniMax 文件式 ASR（0.4–1.5 秒）
+- 换成本地 SenseVoice ASR 后：686 ms、810 ms、829 ms、982 ms；对方语音「可以」「不方便」「明天下午5点」「不需要」均识别正确；加上 500 ms 静音等待，体感响应约 1.2–1.5 秒。该通电话板端统计 `underrun=0/0 playdrop=0 rxdrop=0 resync=0`
 
-首句通常在 LLM 首字后约 150–300 ms 开始回传，耗时波动主要来自 MiniMax 文件式 ASR 接口（同一通电话中不同轮次约 0.4–1.5 秒不等）。该通电话结束时板端统计 `underrun=0/0 playdrop=0 rxdrop=0 resync=0`。
+目前剩余耗时主要是 LLM 首字（约 0.4–0.8 秒）和 TTS 首包（首字后约 100–180 ms）。
 
 后续可继续优化的方向：
 
-- 本地/流式 ASR 替代文件式 ASR（预计可把识别耗时从 0.5–1.5 秒降到 0.2–0.4 秒）
+- 进一步压缩 LLM 首字耗时（精简 system prompt、更小的对话历史或更快的模型）
 - 更快的端点检测（如结合能量和 VAD 自适应调整静音阈值）
 - 支持打断（全双工）
 

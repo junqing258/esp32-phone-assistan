@@ -71,6 +71,15 @@ OUTBOUND_GREETING = "您好，我是 AI 电话助手，请问能听到我说话�
 
 MINIMAX_BASE = "https://api.minimax.cn/v1"
 MINIMAX_TTS_URL = "wss://api.minimax.cn/ws/v1/t2a_v2"
+SENSEVOICE_MODEL_PATHS = (
+    "~/.cache/sensevoice/model.int8.onnx",
+    "~/.cache/sensevoice/model.onnx",
+    "models/sensevoice/model.int8.onnx",
+)
+SENSEVOICE_TOKENS_PATHS = (
+    "~/.cache/sensevoice/tokens.txt",
+    "models/sensevoice/tokens.txt",
+)
 VAD_SILENCE_MS = 500
 VAD_MIN_SPEECH_MS = 300
 VAD_MAX_UTTERANCE_MS = 15000
@@ -433,14 +442,101 @@ class TtsSession:
             self.websocket = None
 
 
+def resolve_sensevoice_paths(model=None, tokens=None):
+    def resolve(explicit, env_name, defaults, label):
+        candidates = []
+        if explicit:
+            candidates.append(explicit)
+        env_value = os.getenv(env_name)
+        if env_value:
+            candidates.append(env_value)
+        candidates.extend(defaults)
+        for candidate in candidates:
+            path = os.path.abspath(os.path.expanduser(candidate))
+            if os.path.isfile(path):
+                return path
+        raise RuntimeError(f"找不到 SenseVoice {label}，请用参数或环境变量 {env_name} 指定")
+
+    return (
+        resolve(model, "SENSEVOICE_MODEL", SENSEVOICE_MODEL_PATHS, "模型文件"),
+        resolve(tokens, "SENSEVOICE_TOKENS", SENSEVOICE_TOKENS_PATHS, "tokens.txt"),
+    )
+
+
+class LocalSenseVoiceAsr:
+    def __init__(self, model_path, tokens_path, num_threads=4):
+        self.model_path = model_path
+        self.tokens_path = tokens_path
+        self.num_threads = num_threads
+        self.recognizer = None
+        self.recognizer_en = None
+
+    def _create(self, language):
+        import sherpa_onnx
+        return sherpa_onnx.OfflineRecognizer.from_sense_voice(
+            model=self.model_path,
+            tokens=self.tokens_path,
+            num_threads=self.num_threads,
+            use_itn=True,
+            language=language,
+        )
+
+    async def start(self):
+        try:
+            import sherpa_onnx  # noqa: F401
+        except ImportError as error:
+            raise RuntimeError("未安装 sherpa-onnx，请先安装：pip install sherpa-onnx") from error
+        loop = asyncio.get_running_loop()
+        self.recognizer = await loop.run_in_executor(None, self._create, "auto")
+
+    @staticmethod
+    def _decode(recognizer, samples, rate):
+        stream = recognizer.create_stream()
+        stream.accept_waveform(rate, samples)
+        recognizer.decode_stream(stream)
+        return stream.result
+
+    async def transcribe(self, pcm, rate):
+        if self.recognizer is None:
+            raise RuntimeError("本地 ASR 尚未启动")
+        import array
+        if rate == 8000:
+            pcm, _ = audioop.ratecv(pcm, 2, 1, 8000, 16000, None)
+            rate = 16000
+        samples = array.array("h")
+        samples.frombytes(pcm)
+        result = self._decode(self.recognizer, samples, rate)
+        text = (result.text or "").strip()
+        if not any(char.isalnum() for char in text):
+            return ""
+        # SenseVoice 对很短的英文词（如 Hey / Okay）有时按中文解码，重试一次英文。
+        has_cjk = any("\u4e00" <= char <= "\u9fff" for char in text)
+        letters = sum(char.isalpha() for char in text)
+        if not has_cjk and 0 < letters <= 4:
+            with suppress(Exception):
+                if self.recognizer_en is None:
+                    loop = asyncio.get_running_loop()
+                    self.recognizer_en = await loop.run_in_executor(None, self._create, "en")
+                retry = self._decode(self.recognizer_en, samples, rate)
+                retry_text = (retry.text or "").strip()
+                if retry_text:
+                    text = retry_text
+        return text
+
+    async def close(self):
+        self.recognizer = None
+        self.recognizer_en = None
+
+
 class MiniMaxCall:
-    def __init__(self, link, key, model, voice, tts_model, asr_model, greet=True, record_dir=None, instructions=INSTRUCTIONS, greeting=GREETING, outbound_instructions=None, outbound_greeting=None, silence_ms=VAD_SILENCE_MS):
+    def __init__(self, link, key, model, voice, tts_model, asr_model, greet=True, record_dir=None, instructions=INSTRUCTIONS, greeting=GREETING, outbound_instructions=None, outbound_greeting=None, silence_ms=VAD_SILENCE_MS, local_asr=None):
         self.link = link
         self.key = key
         self.model = model
         self.voice = voice
         self.tts_model = tts_model
         self.asr_model = asr_model
+        self.local_asr = local_asr
         self.greet = greet
         self.record_dir = record_dir
         self.silence_threshold = silence_ms
@@ -666,6 +762,8 @@ class MiniMaxCall:
         self.reset_vad()
 
     async def transcribe(self, pcm):
+        if self.local_asr is not None:
+            return await self.local_asr.transcribe(pcm, self.rate)
         if self.rate == 8000:
             pcm, _ = audioop.ratecv(pcm, 2, 1, 8000, 16000, None)
         buffer = io.BytesIO()
@@ -1015,29 +1113,46 @@ async def serve(link, args, key, provider):
     console_task = asyncio.create_task(console_dial(link)) if sys.stdin.isatty() else None
     try:
         if provider == "minimax":
-            while True:
-                call = MiniMaxCall(
-                    link, key, args.model, args.voice, args.tts_model, args.asr_model,
-                    greet=True, record_dir=args.record,
-                    instructions=instructions, greeting=greeting,
-                    outbound_instructions=outbound_instructions, outbound_greeting=outbound_greeting,
-                    silence_ms=args.silence_ms,
-                )
-                dial_tasks = (
-                    [dial_when_ready(link, args.call, dial_state)]
-                    if args.call and not dial_state["done"]
-                    else []
-                )
-                print("MiniMax 语音已就绪", flush=True)
+            local_asr = None
+            if args.asr in ("auto", "local"):
                 try:
-                    await run_until_first(
-                        link.heartbeat(True), call.read_phone(link.frames()), call.play_model(), *dial_tasks
+                    model_path, tokens_path = resolve_sensevoice_paths(
+                        args.sensevoice_model, args.sensevoice_tokens
                     )
-                finally:
-                    await call.close()
-                    link.send(ARM, b"\0")
-                if args.call and not args.auto_answer:
-                    return
+                    local_asr = LocalSenseVoiceAsr(model_path, tokens_path)
+                    await local_asr.start()
+                    print("本地 ASR 已就绪（SenseVoice）", flush=True)
+                except Exception as error:
+                    if args.asr == "local":
+                        raise RuntimeError(f"本地 ASR 启动失败：{error}") from error
+                    print(f"本地 ASR 不可用，使用 MiniMax ASR：{error}", flush=True)
+            try:
+                while True:
+                    call = MiniMaxCall(
+                        link, key, args.model, args.voice, args.tts_model, args.asr_model,
+                        greet=True, record_dir=args.record,
+                        instructions=instructions, greeting=greeting,
+                        outbound_instructions=outbound_instructions, outbound_greeting=outbound_greeting,
+                        silence_ms=args.silence_ms, local_asr=local_asr,
+                    )
+                    dial_tasks = (
+                        [dial_when_ready(link, args.call, dial_state)]
+                        if args.call and not dial_state["done"]
+                        else []
+                    )
+                    print("MiniMax 语音已就绪", flush=True)
+                    try:
+                        await run_until_first(
+                            link.heartbeat(True), call.read_phone(link.frames()), call.play_model(), *dial_tasks
+                        )
+                    finally:
+                        await call.close()
+                        link.send(ARM, b"\0")
+                    if args.call and not args.auto_answer:
+                        return
+            finally:
+                if local_asr:
+                    await local_asr.close()
         url = "wss://api.openai.com/v1/realtime?" + urlencode({"model": args.model})
         while True:
             dial_tasks = (
@@ -1142,6 +1257,14 @@ def main():
     parser.add_argument("--voice", default=None)
     parser.add_argument("--tts-model", default="speech-2.8-turbo")
     parser.add_argument("--asr-model", default="asr-1.0")
+    parser.add_argument(
+        "--asr",
+        choices=("auto", "minimax", "local"),
+        default="auto",
+        help="MiniMax 模式的语音识别后端：local 使用本机 SenseVoice，auto 检测到本地环境时优先本地（默认：auto）",
+    )
+    parser.add_argument("--sensevoice-model", default=None, help="SenseVoice ONNX 模型路径（默认读取 SENSEVOICE_MODEL 或 ~/.cache/sensevoice/）")
+    parser.add_argument("--sensevoice-tokens", default=None, help="SenseVoice tokens.txt 路径（默认读取 SENSEVOICE_TOKENS 或 ~/.cache/sensevoice/）")
     parser.add_argument("--purpose", metavar="TEXT", help="outbound call purpose included in the AI prompt")
     parser.add_argument(
         "--silence-ms",
