@@ -1,6 +1,6 @@
 # LyraT 电话助手
 
-绑定手机 SIM 卡来电的 AI 电话助手原型。手机与 ESP32-LyraT-Mini V1.2 通过经典蓝牙 HFP 配对，开发板通过 UART 把双向通话音频交给 Mac；Mac 使用 MiniMax M Plan 或 OpenAI Realtime 完成语音识别、对话和语音合成，再把回复音频送回开发板。
+绑定手机 SIM 卡来电的 AI 电话助手原型。手机与 ESP32-LyraT-Mini V1.2 通过经典蓝牙 HFP 配对，开发板通过 UART 把双向通话音频交给 Mac；Mac 使用 MiniMax M Plan、阿里云百炼或 OpenAI Realtime 完成语音识别、对话和语音合成，再把回复音频送回开发板。
 
 当前原型支持：
 
@@ -8,7 +8,7 @@
 - 开发板主动拨号，用于单手机或测试号码联调
 - 来电和主动外呼中，对方说再见或要求挂断时，AI 先道别再通过 HFP 挂断电话
 - 本地回声、板上回声、拨出下行音频检测等分阶段诊断模式
-- MiniMax 模式保存每通电话的上下行 WAV 录音
+- MiniMax/百炼模式保存每通电话的上下行 WAV 录音
 
 ## 系统结构
 
@@ -21,6 +21,7 @@ ESP32-LyraT-Mini（HFP Client，HCI 音频路径）
       ▼
 Mac phone_assistant.py
       ├─ MiniMax：VAD → asr-1.0 → DeepSeek-Flash → speech-2.8-turbo（PCM 流式）
+      ├─ 阿里云百炼：VAD → qwen3-asr-flash → qwen-flash → qwen3-tts-flash-realtime（PCM 流式）
       └─ OpenAI Realtime（可选）
 ```
 
@@ -60,7 +61,7 @@ python3.12 -m venv .venv
 .venv/bin/python -m pip install -r host/requirements.txt
 ```
 
-依赖包括 `pyserial`、`websockets`、`httpx`、`webrtcvad-wheels`；Python 3.12 自带 `audioop`。
+依赖包括 `pyserial`、`websockets`、`httpx`、`webrtcvad-wheels`、`sherpa-onnx`；Python 3.12 自带 `audioop`。
 
 ## 配置 AI 服务
 
@@ -74,18 +75,54 @@ export MINIMAX_API_KEY="sk-cp-..."
 
 MiniMax 模式使用：
 
-- 语音识别：`asr-1.0`（`/v1/speech_to_text`）
+- 语音识别：默认优先使用本机 SenseVoice（见下节）；本机不可用时回退到 MiniMax `asr-1.0`（`/v1/speech_to_text`），也可用 `--asr minimax` / `--asr local` 强制选择
 - 语言模型：默认 `DeepSeek-Flash`（M Plan 内的 DeepSeek V4.1 Flash，关闭思考以降低延迟），可用 `--model` 或 `MINIMAX_MODEL` 覆盖为 `MiniMax-M3.1-Flash` / `MiniMax-M4` 等
 - 语音合成：默认 `speech-2.8-turbo`，使用 WebSocket 流式接口（`wss://api.minimax.cn/ws/v1/t2a_v2`）并在整通电话内复用连接，按标点把 LLM 增量文本切成分句尽早送出，流式输出 16 kHz / 8 kHz PCM
 - 音色：默认 `Chinese_casual_guide_nv1`，可用 `--voice` 或 `MINIMAX_VOICE` 覆盖
 
-MiniMax 目前没有端到端 Realtime 语音 API，因此采用分段式流水线。默认 VAD 静音等待为 500 ms，可用 `--silence-ms` 调整；本地模拟测试中从 VAD 结束到首段语音回传约 1.2 秒，加上静音等待合计约 1.7 秒（实际以通话日志中的「首段语音回传耗时」为准）。
+MiniMax 目前没有端到端 Realtime 语音 API，因此采用分段式流水线。默认 VAD 静音等待为 500 ms，可用 `--silence-ms` 调整。
+
+### 阿里云百炼
+
+在 [阿里云百炼控制台](https://bailian.console.aliyun.com) → API-KEY 管理创建 API Key，设置到本机环境变量（不要提交到仓库）：
+
+```sh
+export DASHSCOPE_API_KEY="sk-..."
+```
+
+百炼模式使用：
+
+- 语音识别：同样默认优先使用本机 SenseVoice；本机不可用时回退到百炼 `qwen3-asr-flash`（OpenAI 兼容 `chat/completions`），也可用 `--asr bailian` / `--asr local` 强制选择，模型可用 `--asr-model` 或 `BAILIAN_ASR_MODEL` 覆盖
+- 语言模型：默认 `qwen-flash`（关闭思考以降低延迟），使用 OpenAI 兼容接口 `https://dashscope.aliyuncs.com/compatible-mode/v1`，可用 `--model` 或 `BAILIAN_MODEL` 覆盖为 `qwen-plus` 等支持工具调用的模型
+- 语音合成：默认 `qwen3-tts-flash-realtime`，使用 WebSocket 实时接口（`wss://dashscope.aliyuncs.com/api-ws/v1/realtime`）并在整通电话内复用会话，按标点把 LLM 增量文本切成分句提交，流式输出 16 kHz / 8 kHz PCM，模型可用 `--tts-model` 或 `BAILIAN_TTS_MODEL` 覆盖
+- 音色：默认 `Cherry`，可用 `--voice` 或 `BAILIAN_VOICE` 覆盖
+
+百炼模式与 MiniMax 一样采用分段式流水线，默认 VAD 静音等待为 500 ms，可用 `--silence-ms` 调整。
+
+### 本地语音识别（SenseVoice）
+
+`--asr auto`（默认）在检测到本地模型时优先使用 SenseVoice，否则回退到当前服务商的 ASR。首次使用需要安装 Python 依赖并下载 int8 ONNX 模型：
+
+```sh
+# 已随 host/requirements.txt 安装 sherpa-onnx；若手工安装：
+# .venv/bin/python -m pip install sherpa-onnx
+
+mkdir -p ~/.cache/sensevoice
+curl -L -o ~/.cache/sensevoice/model.int8.onnx \
+  https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/model.int8.onnx
+curl -L -o ~/.cache/sensevoice/tokens.txt \
+  https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/tokens.txt
+```
+
+模型和 tokens 路径也可通过 `--sensevoice-model` / `--sensevoice-tokens`，或环境变量 `SENSEVOICE_MODEL` / `SENSEVOICE_TOKENS` 指定。SenseVoice 支持中文、英文、日文、韩文和粤语，单句推理约 20–120 ms；很短的英文词会自动用英文模式重试一次。
+
+之前也测试过 whisper.cpp 的 `ggml-small` 模型：速度快，但在手机窄带语音上的中文识别错误明显偏多（例如把“能听到”识别成其他内容、短句语种判断错误），因此本地 ASR 最终选用 SenseVoice。
 
 ### OpenAI Realtime（可选）
 
 设置 `OPENAI_API_KEY` 后可使用原有的 Realtime 语音模式。默认模型 `gpt-realtime-2.1`、音色 `marin`，可用 `--model`、`--voice` 覆盖。
 
-服务商默认按环境变量自动选择；如果同时配置了两个 Key，请显式加 `--provider minimax` 或 `--provider openai`。
+服务商默认按环境变量自动选择，优先级为 `OPENAI_API_KEY` → `MINIMAX_API_KEY` → `DASHSCOPE_API_KEY`；如果同时配置了多个 Key，请显式加 `--provider minimax`、`--provider bailian` 或 `--provider openai`。
 
 ## 启动与停止
 
@@ -102,9 +139,12 @@ MiniMax 目前没有端到端 Realtime 语音 API，因此采用分段式流水�
 
 # 主动外呼测试
 .venv/bin/python host/phone_assistant.py --port /dev/cu.usbserial-130 --call 10010 --provider minimax
+
+# 使用阿里云百炼
+.venv/bin/python host/phone_assistant.py --port /dev/cu.usbserial-130 --auto-answer --provider bailian
 ```
 
-启动成功后终端会显示「MiniMax 语音已就绪」（或「实时语音已就绪」）以及「HFP 已连接，自动接听已启用」。需要后台运行时：
+启动成功后终端会显示「MiniMax 语音已就绪」「阿里云百炼语音已就绪」（或「实时语音已就绪」）以及「HFP 已连接，自动接听已启用」。需要后台运行时：
 
 ```sh
 nohup .venv/bin/python host/phone_assistant.py --port /dev/cu.usbserial-130 --auto-answer --provider minimax \
@@ -153,6 +193,9 @@ nohup .venv/bin/python host/phone_assistant.py --port /dev/cu.usbserial-130 --au
 
 # 断开当前连接并清除开发板全部蓝牙配对（之后需要重新配对手机）
 .venv/bin/python host/phone_assistant.py --port /dev/cu.usbserial-130 --clear-bonds
+
+# 查看开发板 RAM 环形日志（不切断当前业务，可随时单独执行）
+.venv/bin/python host/phone_assistant.py --port /dev/cu.usbserial-130 --dump-log
 ```
 
 换手机时，如果之前已经配过其他手机，可先运行 `--clear-bonds` 清除旧配对，再用新手机配对 `LyraT Phone Assistant`。安卓手机同样支持：配对后请在蓝牙设备详情中打开「通话音频 / 手机音频」开关。
@@ -228,6 +271,44 @@ nohup .venv/bin/python host/phone_assistant.py --port /dev/cu.usbserial-130 --au
   - 板端输出 `[板端] HANGUP_OK`；
   - 随后 `AUDIO 0`、`通话音频已断开`，通话由开发板主动挂断，自动接听程序重新进入等待状态。
 
+### 6. 播放杂音排查与外呼验证
+
+安卓手机外呼测试后，对方听感中出现持续“呼呼”声和偶发“呲呲”声。排查与修复过程：
+
+1. **定位播放欠载**
+   - 检查通话录音：下行（对方语音）和上行（TTS）波形本身连续，问题不在 TTS 内容。
+   - Mac 端原先每 20 ms 发一个音频块，循环调度开销使实际发送速度略低于板端实时消耗；固件 `transmit_pcm()` 在播放缓冲取不到数据时补零，造成周期性欠载。
+   - 调整：Mac 端改为提前约 100 ms 发送并使用 10 ms 调度；固件播放缓冲从 8 KB 增大到 16 KB。
+   - 外呼 `13120657805` 复测：用户反馈“呼呼”声明显改善，但仍有偶发“呲呲”。
+
+2. **定位串口突发写入**
+   - 继续排查发现：为填满播放预缓冲，Mac 端在每段语音开头会以约 2 倍实时速度突发写入 `PLAY` 帧（约 61 KB/s），超过 460800 bps 串口的约 46 KB/s 上限，可能撑满 ESP32 UART 接收缓冲并丢帧。
+   - 调整：
+     - 固件 UART 收发缓冲从 4 KB 增大到 8 KB；
+     - Mac 端将预填充限速到串口容量以内（16 kHz 时约每 15 ms 发送一个 20 ms 音频块）；
+     - 固件新增通话结束统计 `[板端] STAT underrun=... playdrop=... rxdrop=... resync=...`。
+   - 外呼复测日志：
+
+     ```text
+     [板端] STAT underrun=2/240 playdrop=0 rxdrop=0 resync=0
+     ```
+
+     串口无丢帧或帧错位（`playdrop=0`、`rxdrop=0`、`resync=0`），“呲呲”大幅减少；剩余 2 次播放欠载共 240 字节（约 7.5 ms），出现在每段语音开头。
+
+3. **消除开头欠载**
+   - 原因：每段语音开头只发一个 20 ms 音频块，下一块要等 15 ms 加串口传输时间，板端缓冲会在开头短暂见底。
+   - 调整：Mac 端每段语音开头先快速预填充约 100 ms 音频，再按串口限速平滑发送。
+   - 最终外呼复测（`--call 13120657805 --purpose "确认对方明天下午三点是否有空参加线上会议"`）：
+     - 对方「能听到」→ 助手确认明天下午三点线上会议（首段语音回传 1289 ms）；
+     - 对方「方便」→ 助手确认并道别（首段语音回传 1216 ms）；
+     - 通话结束时统计：
+
+       ```text
+       [板端] STAT underrun=0/0 playdrop=0 rxdrop=0 resync=0
+       ```
+
+     - 用户反馈“呼呼”声消失，“呲呲”声基本消失，仅「下午三点方便」附近偶发一次。分析录音对应时段（约 6.54–6.59 秒）波形连续，无断点、静音缺口或单点跳变，判断为「下 / 三 / 方」齿音经 mSBC 与安卓通话链路后的残留，当前保持现状观察。
+
 ### 测试中遇到并解决的问题
 
 | 现象 | 原因 | 处理 |
@@ -237,6 +318,9 @@ nohup .venv/bin/python host/phone_assistant.py --port /dev/cu.usbserial-130 --au
 | AI 说完开场白后不再响应 | TTS 尾包不足 20 ms，播放等待与发送条件互相等待 | 播放任务直接发送剩余尾包，播完再恢复监听 |
 | 开发板复位后手机不自动连回 HFP | 手机端未主动重连 | 在手机蓝牙设置里点一下 `LyraT Phone Assistant` |
 | 10010 语音菜单停顿较长导致轮次切分 | 固定 800 ms 静音阈值会切在 IVR 句间停顿 | 实际人工通话可用；IVR 仅用于链路验证 |
+| 通话中持续“呼呼”声 | Mac 端发送速度略低于实时消耗，板端播放缓冲欠载补零 | 增大板端播放缓冲，Mac 端提前约 250 ms 预填充 |
+| 通话中偶发“呲呲”声 | 预填充突发写入超过 460800 bps 串口容量，UART 接收缓冲溢出丢帧 | 每段语音开头预填充约 100 ms 后限速发送，增大 UART 缓冲并增加 `STAT` 统计 |
+| 提速后“呲呲”声再次明显 | 首句拆分过短（约 2 个字）导致 TTS 频繁在短碎片处拼接，分段停顿/齿音更明显 | 改为自然分句送 TTS（逗号分句至少约 7 字、去掉开头标点），保留句尾标点即时合成 |
 
 ## 延迟优化
 
@@ -244,13 +328,56 @@ nohup .venv/bin/python host/phone_assistant.py --port /dev/cu.usbserial-130 --au
 
 - VAD 静音阈值从 800 ms 降到 500 ms（`--silence-ms` 可调），减少等待对方说完的时间
 - ASR 前裁剪尾部多余静音，减少上传音频长度
-- TTS 在一通电话内复用同一条 WebSocket 连接，并按标点把 LLM 增量文本切成分句尽早送出，省去每轮重连和 `task_start`，也让首段语音更早开始播放
+- **ASR 提前启动**：检测到说话结束后约 300 ms（`silence-ms - 200`）就先用当前音频发起识别，与剩余静音等待重叠；若对方在 500 ms 内继续说话则取消这次识别并继续累积音频
+- TTS 在一通电话内复用同一条 WebSocket 连接，并按标点把 LLM 增量文本切成分句尽早送出，省去每轮重连和 `task_start`
+- **自然分句尽早合成**：LLM 增量文本在遇到句尾标点时立即送 TTS；逗号分句至少累积约 7 个字再送，并去掉分段开头多余标点，既让 LLM 续写与 TTS 合成并行，又避免把「好的，」「谢谢，」这类过短片段单独合成造成拼接杂音（实测把首句拆分缩短到 2 个字会明显增加“呲呲”声）
+- **LLM 连接预热与请求提前启动**：通话建立时先用 `GET /v1/models` 预热到 MiniMax API 的 HTTPS 连接；本地 ASR 在静音约 300 ms 时就返回文本，此时提前发起 LLM 流式请求，与剩余 VAD 静音等待重叠；如果对方继续说话则取消该请求，不会产生重复或错乱回复
 - AI 播报结束后的监听恢复等待从 250 ms 降到 100 ms
-- 日志会输出「首段语音回传耗时 X ms」，便于观察实际延迟
+- 日志输出「首段语音回传耗时 X ms」，并附带分阶段时间戳：
+  ```text
+  首段语音回传耗时 810 ms（ASR完成 0 ms，LLM首字 529 ms，TTS首包 806 ms）
+  ```
+  各时间点均相对于 VAD 判定说完的时刻，不含前面 500 ms 的静音等待。
+- **本地 SenseVoice ASR**：单句推理约 20–120 ms；配合提前 300 ms 启动识别，通常在 VAD 500 ms 静音结束前就已完成，因此日志中 `ASR完成` 为 0 ms
 
-优化后外呼实测（`--purpose "确认对方明天下午三点是否有空参加线上会议"`）：首段语音回传耗时 1484 ms、1478 ms、1414 ms、2191 ms（该值不含 500 ms 静音等待；加上后通常约 1.9–2.0 秒），比中间的双向 TTS 版本（1631–1994 ms）降低约 200–500 ms。该通电话在对话结束时由 AI 道别后主动挂断（`HANGUP_OK`）。
+外呼实测（`--purpose "确认对方明天下午三点是否有空参加线上会议"`）：
 
-后续可继续优化的方向：本地/流式 ASR 替代文件式 ASR、更快的端点检测、支持打断（全双工）。
+- 早期版本（MiniMax ASR）：首段语音回传耗时 1484 ms、1478 ms、1414 ms、2191 ms
+- 加入提前 ASR 与首句尽早合成后（MiniMax ASR）：943 ms 和 1862 ms，波动主要来自 MiniMax 文件式 ASR（0.4–1.5 秒）
+- 换成本地 SenseVoice ASR 后：686 ms、810 ms、829 ms、982 ms；对方语音「可以」「不方便」「明天下午5点」「不需要」均识别正确；加上 500 ms 静音等待，体感响应约 1.2–1.5 秒。该通电话板端统计 `underrun=0/0 playdrop=0 rxdrop=0 resync=0`
+- 再增加 LLM 连接预热与提前发起请求后：652 ms、760 ms、787 ms（`LLM首字` 461–618 ms，`TTS首包` 比 `LLM首字` 晚约 160–190 ms，`ASR完成` 为 0 ms）；加上静音等待，体感响应约 1.15–1.3 秒
+- 调整 TTS 为自然分句（避免 2 字碎片合成导致杂音）后复测：773 ms、885 ms（`LLM首字` 504 ms、478 ms，`TTS首包` 770 ms、885 ms；第三轮遇到一次 LLM 首字 1994 ms 的服务端波动），音质明显改善，板端统计仍为 `STAT underrun=0/0 playdrop=0 rxdrop=0 resync=0`
+
+目前剩余耗时主要是 LLM 首字（通常约 0.45–0.65 秒，偶发服务端波动可到 2 秒左右）和 TTS 首包（首字后约 0.15–0.4 秒）。
+
+后续可继续优化的方向：
+
+- 进一步压缩 LLM 首字耗时（更快模型、更短的 system prompt/历史，或把 ASR 提前启动时间从 300 ms 再前移）
+- 更快的端点检测（如结合能量和 VAD 自适应调整静音阈值，或适当调小 `--silence-ms`）
+- 支持打断（全双工）
+
+## 音频播放与杂音排查
+
+通话中曾出现两类播放杂音，均已定位并处理：
+
+- **持续“呼呼”声**：Mac 端播放循环按 20 ms 计时发送，实际发送速度略低于板端实时消耗，固件 `transmit_pcm()` 在缓冲见底时补零导致周期性欠载。已把固件播放缓冲增大到 16 KB（16 kHz 下约 0.5 秒），Mac 端按时间线提前预填充约 250 ms 音频。
+- **偶发“呲呲”声**：Mac 端为填满播放预缓冲会以约 2 倍实时速度突发写入 `PLAY` 帧（约 61 KB/s），超过 460800 bps 串口的约 46 KB/s 上限，可能撑满 ESP32 UART 接收缓冲并丢帧。已改为：
+  - 每段语音开头先快速预填充约 100 ms，吸收串口传输延迟；
+  - 之后按不高于串口容量的速率（16 kHz 时约每 15 ms 一个 20 ms 音频块）平滑发送；
+  - 固件 UART 收发缓冲增大到 8 KB。
+
+固件在通话结束时输出统计信息，便于确认链路是否干净：
+
+```text
+[板端] STAT underrun=0/0 playdrop=0 rxdrop=0 resync=0
+```
+
+- `underrun=次数/字节`：Mac 正在发送音频时，板端播放缓冲见底、被迫补零的次数与字节数
+- `playdrop`：板端播放缓冲已满而拒绝的 `PLAY` 帧数
+- `rxdrop`：下行音频写入缓冲时被丢弃的帧数
+- `resync`：串口帧同步失败的次数
+
+最终外呼验证（`--call 13120657805 --purpose "确认对方明天下午三点是否有空参加线上会议"`）：通话正常、首段语音回传耗时 1289 ms / 1216 ms，结束时 `STAT` 四项全部为 0，此前持续的“呼呼”和大多数“呲呲”已消失。录音分析显示剩余个别“呲”的位置（如「下午三点方便」附近）在上行 TTS 波形中并无断点，属于音色齿音经 mSBC / 安卓通话链路后的残留，当前选择保持现状观察。
 
 ## 已知限制
 
@@ -264,4 +391,37 @@ nohup .venv/bin/python host/phone_assistant.py --port /dev/cu.usbserial-130 --au
 - 确认当前串口：`ls /dev/cu.usbserial-*`
 - 确认手机蓝牙页中 `LyraT Phone Assistant` 已连接，并打开「通话音频」。
 - 观察终端 `[板端]` 诊断信息：`SETUP 2/3` 表示拨号中，`CALL 1` 表示通话中，`AUDIO 3` 表示 mSBC 音频已连接。
+- 通话结束时查看 `[板端] STAT ...`：若 `underrun`、`playdrop`、`rxdrop`、`resync` 不为 0，说明播放缓冲或串口链路仍有欠载/丢帧，应优先排查 USB 串口线材、端口和 Mac 端负载。
 - MiniMax 模式加 `--record recordings`，结束后会保存 `call-<时间>-down.wav` 和 `call-<时间>-up.wav`，可用 ASR 或播放器核对双向内容。
+
+### 板端 RAM 日志
+
+固件在内存中维护一个 8 KB 的环形日志缓冲（`board_log()`），记录时间戳（上电后毫秒数）以及：
+
+- 启动与复位原因（`reset_reason`）
+- 蓝牙初始化、已配对设备重连尝试
+- HFP 协议栈状态、连接状态、音频状态、来电/拨号/通话状态
+- ARM 模式切换、自动接听、音频请求、流开始/结束、超时与断开
+- 所有 `[板端] NOTICE` 事件（含 `STAT` 统计）
+- 配对列表、清除配对、日志读取请求
+
+日志缓冲满时自动覆盖最旧的完整行；可用 `--dump-log` 通过串口把当前内容取回终端：
+
+```sh
+.venv/bin/python host/phone_assistant.py --port /dev/cu.usbserial-130 --dump-log
+```
+
+输出示例：
+
+```text
+[4] boot reset_reason=1 log_ring=8192
+[697] bluetooth initialized, bond_cursor=0
+[703] firmware ready
+[2753] arm command=1 mode=1 armed=1
+[2761] connect peer 20:04:F3:CD:A7:5E (index 0/2)
+[3699] connection state 2 peer 20:04:F3:CD:A7:5E
+[3831] call status 0 active=0
+[3879] connection state 3 peer 20:04:F3:CD:A7:5E
+```
+
+为避免每次打开串口都触发开发板复位，Mac 端串口初始化时将 DTR 置为有效、RTS 置为无效，并保持该状态；读取日志不会清空缓冲，也不会复位开发板。若发生覆盖，输出末尾会提示被覆盖的字节数。
