@@ -14,6 +14,7 @@ import sys
 import termios
 import time
 from urllib.parse import urlencode
+import uuid
 import wave
 
 import httpx
@@ -71,6 +72,8 @@ OUTBOUND_GREETING = "您好，我是 AI 电话助手，请问能听到我说话�
 
 MINIMAX_BASE = "https://api.minimax.cn/v1"
 MINIMAX_TTS_URL = "wss://api.minimax.cn/ws/v1/t2a_v2"
+BAILIAN_BASE = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+BAILIAN_TTS_URL = "wss://dashscope.aliyuncs.com/api-ws/v1/realtime"
 SENSEVOICE_MODEL_PATHS = (
     "~/.cache/sensevoice/model.int8.onnx",
     "~/.cache/sensevoice/model.onnx",
@@ -442,6 +445,151 @@ class TtsSession:
             self.websocket = None
 
 
+class BailianTtsSession:
+    """Reusable Qwen-TTS realtime session; each clause is committed as one response."""
+
+    def __init__(self, call, key, model, voice, rate):
+        self.call = call
+        self.key = key
+        self.model = model
+        self.voice = voice
+        self.rate = rate
+        self.websocket = None
+        self.reader = None
+        self.ready = False
+        self.error = None
+        self.sent_chunks = 0
+        self.finished_chunks = 0
+        self.done = asyncio.Event()
+
+    @staticmethod
+    def _event(event_type, **fields):
+        return json.dumps({"event_id": f"event_{uuid.uuid4().hex}", "type": event_type, **fields})
+
+    async def _expect(self, event_type):
+        while True:
+            raw = await self.websocket.recv()
+            if isinstance(raw, bytes):
+                continue
+            message = json.loads(raw)
+            if message.get("type") == "error":
+                raise RuntimeError(f"语音合成失败：{message.get('error') or message}")
+            if message.get("type") == event_type:
+                return message
+
+    async def open(self):
+        url = f"{BAILIAN_TTS_URL}?{urlencode({'model': self.model})}"
+        self.websocket = await connect(
+            url,
+            additional_headers={"Authorization": f"Bearer {self.key}"},
+            max_size=None,
+        )
+        try:
+            async with asyncio.timeout(15):
+                await self._expect("session.created")
+                await self.websocket.send(
+                    self._event(
+                        "session.update",
+                        session={
+                            "mode": "commit",
+                            "voice": self.voice,
+                            "language_type": "Auto",
+                            "response_format": "pcm",
+                            "sample_rate": self.rate,
+                        },
+                    )
+                )
+                await self._expect("session.updated")
+        except Exception:
+            with suppress(Exception):
+                await self.websocket.close()
+            self.websocket = None
+            raise
+        self.ready = True
+        self.error = None
+        self.sent_chunks = 0
+        self.finished_chunks = 0
+        self.done.clear()
+        self.reader = asyncio.create_task(self._read())
+
+    async def send_text(self, text):
+        await self.websocket.send(self._event("input_text_buffer.append", text=text))
+        await self.websocket.send(self._event("input_text_buffer.commit"))
+        self.sent_chunks += 1
+        self.done.clear()
+
+    async def _read(self):
+        try:
+            while True:
+                raw = await self.websocket.recv()
+                if isinstance(raw, bytes):
+                    pcm = raw
+                else:
+                    message = json.loads(raw)
+                    event = message.get("type")
+                    if event == "error":
+                        self.error = RuntimeError(f"语音合成失败：{message.get('error') or message}")
+                        self.done.set()
+                        return
+                    if event == "response.audio.delta":
+                        pcm = base64.b64decode(message.get("delta") or "")
+                    elif event == "response.done":
+                        response = message.get("response") or {}
+                        if response.get("status") == "failed":
+                            self.error = RuntimeError(f"语音合成失败：{response}")
+                            self.done.set()
+                            return
+                        self.finished_chunks += 1
+                        self.done.set()
+                        continue
+                    else:
+                        continue
+                if pcm:
+                    if self.call.tts_first_at is None and self.call.turn_started is not None:
+                        self.call.tts_first_at = time.monotonic()
+                    self.call.playback.extend(pcm)
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            self.error = error
+            self.done.set()
+
+    async def flush(self):
+        if not self.ready:
+            return
+        deadline = time.monotonic() + 30
+        while self.finished_chunks < self.sent_chunks:
+            if self.error:
+                raise self.error
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise RuntimeError("语音合成超时")
+            self.done.clear()
+            if self.finished_chunks >= self.sent_chunks:
+                break
+            try:
+                await asyncio.wait_for(self.done.wait(), timeout=remaining)
+            except asyncio.TimeoutError as error:
+                raise RuntimeError("语音合成超时") from error
+        if self.error:
+            raise self.error
+
+    async def close(self):
+        self.ready = False
+        if self.websocket:
+            with suppress(Exception):
+                await self.websocket.send(self._event("session.finish"))
+        if self.reader:
+            self.reader.cancel()
+            with suppress(asyncio.CancelledError):
+                await self.reader
+            self.reader = None
+        if self.websocket:
+            with suppress(Exception):
+                await self.websocket.close()
+            self.websocket = None
+
+
 def resolve_sensevoice_paths(model=None, tokens=None):
     def resolve(explicit, env_name, defaults, label):
         candidates = []
@@ -563,6 +711,8 @@ class SpeculativeLlm:
 
 
 class MiniMaxCall:
+    provider_name = "MiniMax"
+
     def __init__(self, link, key, model, voice, tts_model, asr_model, greet=True, record_dir=None, instructions=INSTRUCTIONS, greeting=GREETING, outbound_instructions=None, outbound_greeting=None, silence_ms=VAD_SILENCE_MS, local_asr=None):
         self.link = link
         self.key = key
@@ -790,7 +940,7 @@ class MiniMaxCall:
                 llm_spec = None
             await self.respond(text, llm_spec)
         except Exception as error:
-            log(f"MiniMax 处理失败：{error}")
+            log(f"{self.provider_name} 处理失败：{error}")
         finally:
             await self._finish_turn(before)
 
@@ -801,7 +951,7 @@ class MiniMaxCall:
             self.history.append({"role": "assistant", "content": self.greeting})
             log(f"助手：{self.greeting}")
         except Exception as error:
-            log(f"MiniMax 开场白失败：{error}")
+            log(f"{self.provider_name} 开场白失败：{error}")
         finally:
             await self._finish_turn(before)
 
@@ -824,19 +974,26 @@ class MiniMaxCall:
     async def transcribe(self, pcm):
         if self.local_asr is not None:
             return await self.local_asr.transcribe(pcm, self.rate)
-        if self.rate == 8000:
-            pcm, _ = audioop.ratecv(pcm, 2, 1, 8000, 16000, None)
+        return await self.transcribe_remote(pcm)
+
+    @staticmethod
+    def _wav_16k(pcm):
         buffer = io.BytesIO()
         with wave.open(buffer, "wb") as output:
             output.setnchannels(1)
             output.setsampwidth(2)
             output.setframerate(16000)
             output.writeframes(pcm)
+        return buffer.getvalue()
+
+    async def transcribe_remote(self, pcm):
+        if self.rate == 8000:
+            pcm, _ = audioop.ratecv(pcm, 2, 1, 8000, 16000, None)
         response = await self.client.post(
             f"{MINIMAX_BASE}/speech_to_text",
             headers={"Authorization": f"Bearer {self.key}"},
             data={"model": self.asr_model},
-            files={"file": ("turn.wav", buffer.getvalue(), "audio/wav")},
+            files={"file": ("turn.wav", self._wav_16k(pcm), "audio/wav")},
         )
         if response.status_code != 200:
             raise RuntimeError(f"语音识别 HTTP {response.status_code}：{response.text[:200]}")
@@ -1029,6 +1186,101 @@ class MiniMaxCall:
             await asyncio.sleep(0.005)
 
 
+class BailianCall(MiniMaxCall):
+    provider_name = "阿里云百炼"
+
+    async def transcribe_remote(self, pcm):
+        if self.rate == 8000:
+            pcm, _ = audioop.ratecv(pcm, 2, 1, 8000, 16000, None)
+        data = "data:audio/wav;base64," + base64.b64encode(self._wav_16k(pcm)).decode()
+        body = {
+            "model": self.asr_model,
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [{"type": "input_audio", "input_audio": {"data": data}}],
+                }
+            ],
+            "stream": False,
+            "asr_options": {"enable_itn": True},
+        }
+        response = await self.client.post(
+            f"{BAILIAN_BASE}/chat/completions",
+            headers={"Authorization": f"Bearer {self.key}"},
+            json=body,
+        )
+        if response.status_code != 200:
+            raise RuntimeError(f"语音识别 HTTP {response.status_code}：{response.text[:200]}")
+        result = response.json()
+        if result.get("error"):
+            error = result["error"]
+            raise RuntimeError(f"语音识别错误：{error.get('message') if isinstance(error, dict) else error}")
+        choices = result.get("choices") or []
+        if not choices:
+            return ""
+        return (choices[0].get("message", {}).get("content") or "").strip()
+
+    async def prewarm(self):
+        with suppress(Exception):
+            await self.client.get(
+                f"{BAILIAN_BASE}/models",
+                headers={"Authorization": f"Bearer {self.key}"},
+            )
+
+    async def stream_llm(self, messages=None):
+        body = {
+            "model": self.model,
+            "messages": messages if messages is not None else self.history,
+            "stream": True,
+            "max_tokens": 300,
+            "temperature": 0.7,
+            "tools": [HANGUP_TOOL],
+            "tool_choice": "auto",
+            "enable_thinking": False,
+        }
+        headers = {"Authorization": f"Bearer {self.key}"}
+        async with self.client.stream(
+            "POST", f"{BAILIAN_BASE}/chat/completions", headers=headers, json=body
+        ) as response:
+            if response.status_code != 200:
+                detail = await response.aread()
+                raise RuntimeError(f"语言模型 HTTP {response.status_code}：{detail[:200]!r}")
+            async for line in response.aiter_lines():
+                if not line.startswith("data:"):
+                    continue
+                data = line[5:].strip()
+                if data == "[DONE]":
+                    break
+                if not data:
+                    continue
+                event = json.loads(data)
+                error = event.get("error")
+                if error:
+                    raise RuntimeError(
+                        f"语言模型错误：{error.get('message') if isinstance(error, dict) else error}"
+                    )
+                choices = event.get("choices") or []
+                if not choices:
+                    continue
+                delta = choices[0].get("delta") or {}
+                content = delta.get("content")
+                if content:
+                    yield "content", content
+                for call in delta.get("tool_calls") or []:
+                    name = (call.get("function") or {}).get("name")
+                    if name:
+                        yield "tool", name
+
+    async def ensure_tts(self):
+        if self.tts_session is None or not self.tts_session.ready or self.tts_session.error:
+            if self.tts_session:
+                await self.tts_session.close()
+            session = BailianTtsSession(self, self.key, self.tts_model, self.voice, self.rate)
+            await session.open()
+            self.tts_session = session
+        return self.tts_session
+
+
 async def run_until_first(*operations):
     tasks = [asyncio.create_task(operation) for operation in operations]
     try:
@@ -1178,7 +1430,9 @@ async def serve(link, args, key, provider):
     dial_state = {"done": False}
     console_task = asyncio.create_task(console_dial(link)) if sys.stdin.isatty() else None
     try:
-        if provider == "minimax":
+        if provider in ("minimax", "bailian"):
+            call_class = MiniMaxCall if provider == "minimax" else BailianCall
+            provider_label = call_class.provider_name
             local_asr = None
             if args.asr in ("auto", "local"):
                 try:
@@ -1189,12 +1443,13 @@ async def serve(link, args, key, provider):
                     await local_asr.start()
                     print("本地 ASR 已就绪（SenseVoice）", flush=True)
                 except Exception as error:
+                    local_asr = None
                     if args.asr == "local":
                         raise RuntimeError(f"本地 ASR 启动失败：{error}") from error
-                    print(f"本地 ASR 不可用，使用 MiniMax ASR：{error}", flush=True)
+                    print(f"本地 ASR 不可用，使用{provider_label} ASR：{error}", flush=True)
             try:
                 while True:
-                    call = MiniMaxCall(
+                    call = call_class(
                         link, key, args.model, args.voice, args.tts_model, args.asr_model,
                         greet=True, record_dir=args.record,
                         instructions=instructions, greeting=greeting,
@@ -1207,7 +1462,8 @@ async def serve(link, args, key, provider):
                         if args.call and not dial_state["done"]
                         else []
                     )
-                    print("MiniMax 语音已就绪", flush=True)
+                    ready = "MiniMax 语音已就绪" if provider == "minimax" else "阿里云百炼语音已就绪"
+                    print(ready, flush=True)
                     try:
                         await run_until_first(
                             link.heartbeat(True), call.read_phone(link.frames()), call.play_model(), *dial_tasks
@@ -1316,19 +1572,19 @@ def main():
     )
     parser.add_argument(
         "--provider",
-        choices=("openai", "minimax"),
+        choices=("openai", "minimax", "bailian"),
         default=None,
         help="voice AI provider (default: auto-detect from API keys)",
     )
     parser.add_argument("--model", default=None)
     parser.add_argument("--voice", default=None)
-    parser.add_argument("--tts-model", default="speech-2.8-turbo")
-    parser.add_argument("--asr-model", default="asr-1.0")
+    parser.add_argument("--tts-model", default=None)
+    parser.add_argument("--asr-model", default=None)
     parser.add_argument(
         "--asr",
-        choices=("auto", "minimax", "local"),
+        choices=("auto", "minimax", "bailian", "local"),
         default="auto",
-        help="MiniMax 模式的语音识别后端：local 使用本机 SenseVoice，auto 检测到本地环境时优先本地（默认：auto）",
+        help="分段式语音模式的识别后端：local 使用本机 SenseVoice，auto 检测到本地环境时优先本地（默认：auto）",
     )
     parser.add_argument("--sensevoice-model", default=None, help="SenseVoice ONNX 模型路径（默认读取 SENSEVOICE_MODEL 或 ~/.cache/sensevoice/）")
     parser.add_argument("--sensevoice-tokens", default=None, help="SenseVoice tokens.txt 路径（默认读取 SENSEVOICE_TOKENS 或 ~/.cache/sensevoice/）")
@@ -1340,7 +1596,7 @@ def main():
         metavar="MS",
         help=f"silence duration that ends a caller turn (default: {VAD_SILENCE_MS} ms)",
     )
-    parser.add_argument("--record", metavar="DIR", help="save call audio as WAV files in DIR (MiniMax mode)")
+    parser.add_argument("--record", metavar="DIR", help="save call audio as WAV files in DIR (MiniMax/百炼模式)")
     args = parser.parse_args()
     if args.call and args.mode is not None:
         parser.error("--call 不能与诊断模式同时使用")
@@ -1349,19 +1605,48 @@ def main():
         parser.error("请指定运行模式，例如 --auto-answer 或 --call NUMBER")
     provider = args.provider
     if provider is None:
-        provider = "openai" if os.getenv("OPENAI_API_KEY") else "minimax" if os.getenv("MINIMAX_API_KEY") else "openai"
-    key_name = "OPENAI_API_KEY" if provider == "openai" else "MINIMAX_API_KEY"
+        provider = (
+            "openai" if os.getenv("OPENAI_API_KEY")
+            else "minimax" if os.getenv("MINIMAX_API_KEY")
+            else "bailian" if os.getenv("DASHSCOPE_API_KEY")
+            else "openai"
+        )
+    if provider == "minimax" and args.asr == "bailian":
+        parser.error("--asr bailian 只能与 --provider bailian 一起使用")
+    if provider == "bailian" and args.asr == "minimax":
+        parser.error("--asr minimax 只能与 --provider minimax 一起使用")
+    key_name = {
+        "openai": "OPENAI_API_KEY",
+        "minimax": "MINIMAX_API_KEY",
+        "bailian": "DASHSCOPE_API_KEY",
+    }[provider]
     key = os.getenv(key_name)
     if (args.auto_answer or args.call) and not key:
         parser.error(f"启动 AI 通话前，请在本机设置 {key_name}")
     if args.model is None:
-        args.model = (
-            os.getenv("OPENAI_REALTIME_MODEL", "gpt-realtime-2.1")
-            if provider == "openai"
-            else os.getenv("MINIMAX_MODEL", "DeepSeek-Flash")
-        )
+        if provider == "openai":
+            args.model = os.getenv("OPENAI_REALTIME_MODEL", "gpt-realtime-2.1")
+        elif provider == "minimax":
+            args.model = os.getenv("MINIMAX_MODEL", "DeepSeek-Flash")
+        else:
+            args.model = os.getenv("BAILIAN_MODEL", "qwen-flash")
     if args.voice is None:
-        args.voice = "marin" if provider == "openai" else os.getenv("MINIMAX_VOICE", "Chinese_casual_guide_nv1")
+        if provider == "openai":
+            args.voice = "marin"
+        elif provider == "minimax":
+            args.voice = os.getenv("MINIMAX_VOICE", "Chinese_casual_guide_nv1")
+        else:
+            args.voice = os.getenv("BAILIAN_VOICE", "Cherry")
+    if args.tts_model is None:
+        if provider == "bailian":
+            args.tts_model = os.getenv("BAILIAN_TTS_MODEL", "qwen3-tts-flash-realtime")
+        else:
+            args.tts_model = "speech-2.8-turbo"
+    if args.asr_model is None:
+        if provider == "bailian":
+            args.asr_model = os.getenv("BAILIAN_ASR_MODEL", "qwen3-asr-flash")
+        else:
+            args.asr_model = "asr-1.0"
     try:
         run_phone(args, key, provider)
     except KeyboardInterrupt:

@@ -1,6 +1,6 @@
 # LyraT 电话助手
 
-绑定手机 SIM 卡来电的 AI 电话助手原型。手机与 ESP32-LyraT-Mini V1.2 通过经典蓝牙 HFP 配对，开发板通过 UART 把双向通话音频交给 Mac；Mac 使用 MiniMax M Plan 或 OpenAI Realtime 完成语音识别、对话和语音合成，再把回复音频送回开发板。
+绑定手机 SIM 卡来电的 AI 电话助手原型。手机与 ESP32-LyraT-Mini V1.2 通过经典蓝牙 HFP 配对，开发板通过 UART 把双向通话音频交给 Mac；Mac 使用 MiniMax M Plan、阿里云百炼或 OpenAI Realtime 完成语音识别、对话和语音合成，再把回复音频送回开发板。
 
 当前原型支持：
 
@@ -8,7 +8,7 @@
 - 开发板主动拨号，用于单手机或测试号码联调
 - 来电和主动外呼中，对方说再见或要求挂断时，AI 先道别再通过 HFP 挂断电话
 - 本地回声、板上回声、拨出下行音频检测等分阶段诊断模式
-- MiniMax 模式保存每通电话的上下行 WAV 录音
+- MiniMax/百炼模式保存每通电话的上下行 WAV 录音
 
 ## 系统结构
 
@@ -21,6 +21,7 @@ ESP32-LyraT-Mini（HFP Client，HCI 音频路径）
       ▼
 Mac phone_assistant.py
       ├─ MiniMax：VAD → asr-1.0 → DeepSeek-Flash → speech-2.8-turbo（PCM 流式）
+      ├─ 阿里云百炼：VAD → qwen3-asr-flash → qwen-flash → qwen3-tts-flash-realtime（PCM 流式）
       └─ OpenAI Realtime（可选）
 ```
 
@@ -81,9 +82,26 @@ MiniMax 模式使用：
 
 MiniMax 目前没有端到端 Realtime 语音 API，因此采用分段式流水线。默认 VAD 静音等待为 500 ms，可用 `--silence-ms` 调整。
 
+### 阿里云百炼
+
+在 [阿里云百炼控制台](https://bailian.console.aliyun.com) → API-KEY 管理创建 API Key，设置到本机环境变量（不要提交到仓库）：
+
+```sh
+export DASHSCOPE_API_KEY="sk-..."
+```
+
+百炼模式使用：
+
+- 语音识别：同样默认优先使用本机 SenseVoice；本机不可用时回退到百炼 `qwen3-asr-flash`（OpenAI 兼容 `chat/completions`），也可用 `--asr bailian` / `--asr local` 强制选择，模型可用 `--asr-model` 或 `BAILIAN_ASR_MODEL` 覆盖
+- 语言模型：默认 `qwen-flash`（关闭思考以降低延迟），使用 OpenAI 兼容接口 `https://dashscope.aliyuncs.com/compatible-mode/v1`，可用 `--model` 或 `BAILIAN_MODEL` 覆盖为 `qwen-plus` 等支持工具调用的模型
+- 语音合成：默认 `qwen3-tts-flash-realtime`，使用 WebSocket 实时接口（`wss://dashscope.aliyuncs.com/api-ws/v1/realtime`）并在整通电话内复用会话，按标点把 LLM 增量文本切成分句提交，流式输出 16 kHz / 8 kHz PCM，模型可用 `--tts-model` 或 `BAILIAN_TTS_MODEL` 覆盖
+- 音色：默认 `Cherry`，可用 `--voice` 或 `BAILIAN_VOICE` 覆盖
+
+百炼模式与 MiniMax 一样采用分段式流水线，默认 VAD 静音等待为 500 ms，可用 `--silence-ms` 调整。
+
 ### 本地语音识别（SenseVoice）
 
-`--asr auto`（默认）在检测到本地模型时优先使用 SenseVoice，否则回退 MiniMax ASR。首次使用需要安装 Python 依赖并下载 int8 ONNX 模型：
+`--asr auto`（默认）在检测到本地模型时优先使用 SenseVoice，否则回退到当前服务商的 ASR。首次使用需要安装 Python 依赖并下载 int8 ONNX 模型：
 
 ```sh
 # 已随 host/requirements.txt 安装 sherpa-onnx；若手工安装：
@@ -104,7 +122,7 @@ curl -L -o ~/.cache/sensevoice/tokens.txt \
 
 设置 `OPENAI_API_KEY` 后可使用原有的 Realtime 语音模式。默认模型 `gpt-realtime-2.1`、音色 `marin`，可用 `--model`、`--voice` 覆盖。
 
-服务商默认按环境变量自动选择；如果同时配置了两个 Key，请显式加 `--provider minimax` 或 `--provider openai`。
+服务商默认按环境变量自动选择，优先级为 `OPENAI_API_KEY` → `MINIMAX_API_KEY` → `DASHSCOPE_API_KEY`；如果同时配置了多个 Key，请显式加 `--provider minimax`、`--provider bailian` 或 `--provider openai`。
 
 ## 启动与停止
 
@@ -121,9 +139,12 @@ curl -L -o ~/.cache/sensevoice/tokens.txt \
 
 # 主动外呼测试
 .venv/bin/python host/phone_assistant.py --port /dev/cu.usbserial-130 --call 10010 --provider minimax
+
+# 使用阿里云百炼
+.venv/bin/python host/phone_assistant.py --port /dev/cu.usbserial-130 --auto-answer --provider bailian
 ```
 
-启动成功后终端会显示「MiniMax 语音已就绪」（或「实时语音已就绪」）以及「HFP 已连接，自动接听已启用」。需要后台运行时：
+启动成功后终端会显示「MiniMax 语音已就绪」「阿里云百炼语音已就绪」（或「实时语音已就绪」）以及「HFP 已连接，自动接听已启用」。需要后台运行时：
 
 ```sh
 nohup .venv/bin/python host/phone_assistant.py --port /dev/cu.usbserial-130 --auto-answer --provider minimax \
