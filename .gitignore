@@ -5,3 +5,4 @@
 .venv/
 /backups/
 .DS_Store
+.venv-pipecat/

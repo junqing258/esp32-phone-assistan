@@ -30,7 +30,7 @@ BAUD = 460800
 MAX_PAYLOAD = 640
 MODEL_RATE = 24000
 
-ARM, PLAY, DIAL, HANGUP, LIST_BONDS, CLEAR_BONDS, DUMP_LOG = range(1, 8)
+ARM, PLAY, DIAL, HANGUP, LIST_BONDS, CLEAR_BONDS, DUMP_LOG, FLUSH = range(1, 9)
 STATUS, RING, START, STOP, CAPTURE, BOARD_AUDIO, NOTICE, BONDS, LOG, LOG_END = range(16, 26)
 DISABLED, HOST_AUDIO, BOARD_ECHO, BOARD_LISTEN = range(4)
 
@@ -39,8 +39,10 @@ INSTRUCTIONS = (
     "如果对方使用其他语言，用对方的语言交流。简短自然，一次问一个问题。"
     "你当前只能在电话中对话。不要承诺已转告、已记录或已替用户执行操作。"
     "可以表明你是 AI 助手，但不要提及测试、演示或原型等说法。"
-    "当对方明确表示结束通话、说再见或要求你挂断时，先简短道别，然后调用 hangup_call 挂断电话；"
-    "其他情况下不要调用 hangup_call。"
+    "当对方表示要结束通话时——包括说再见、拜拜，要求你挂断、关掉或结束通话，"
+    "或说「没事了」「不用了」「就这样」「先这样」等表示不再需要帮助的结束语——"
+    "先简短道别，然后调用 hangup_call 挂断电话；"
+    "对方只是停顿、沉默或仍在提问时不要调用 hangup_call。"
 )
 DEFAULT_OUTBOUND_PURPOSE = "确认通话清晰，并询问对方有什么需要帮助"
 
@@ -53,8 +55,10 @@ def build_outbound_instructions(purpose):
         "不要编造对方背景、过往咨询、预约或未提供的个人信息。"
         "你当前只能在电话中对话。不要承诺已转告、已记录或已替用户执行操作。"
         "可以表明你是 AI 助手，但不要提及测试、演示或原型等说法。"
-        "当对方明确表示结束通话、说再见或要求你挂断时，先简短道别，然后调用 hangup_call 挂断电话；"
-        "其他情况下不要调用 hangup_call。"
+        "当对方表示要结束通话时——包括说再见、拜拜，要求你挂断、关掉或结束通话，"
+        "或说「没事了」「不用了」「就这样」「先这样」等表示不再需要帮助的结束语——"
+        "先简短道别，然后调用 hangup_call 挂断电话；"
+        "对方只是停顿、沉默或仍在提问时不要调用 hangup_call。"
     )
 
 
@@ -63,7 +67,7 @@ HANGUP_TOOL = {
     "type": "function",
     "function": {
         "name": "hangup_call",
-        "description": "挂断当前电话通话。仅在对方明确表示结束通话、说再见或要求你挂断时调用。",
+        "description": "挂断当前电话通话。当对方表示结束通话时调用：包括说再见、拜拜，要求挂断、关掉或结束通话，或说「没事了」「不用了」「就这样」「先这样」等表示不再需要帮助的结束语。对方只是停顿或仍在提问时不要调用。",
         "parameters": {"type": "object", "properties": {}},
     },
 }
@@ -1634,9 +1638,9 @@ def main():
         if provider == "openai":
             args.voice = "marin"
         elif provider == "minimax":
-            args.voice = os.getenv("MINIMAX_VOICE", "Chinese_casual_guide_nv1")
+            args.voice = os.getenv("MINIMAX_VOICE", "Chinese (Mandarin)_Wise_Women")
         else:
-            args.voice = os.getenv("BAILIAN_VOICE", "Cherry")
+            args.voice = os.getenv("BAILIAN_VOICE", "Katerina")
     if args.tts_model is None:
         if provider == "bailian":
             args.tts_model = os.getenv("BAILIAN_TTS_MODEL", "qwen3-tts-flash-realtime")

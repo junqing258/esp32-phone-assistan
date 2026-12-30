@@ -6,7 +6,7 @@
 
 - 来电自动接听，AI 先自我介绍再与来电方对话
 - 开发板主动拨号，用于单手机或测试号码联调
-- 来电和主动外呼中，对方说再见或要求挂断时，AI 先道别再通过 HFP 挂断电话
+- 来电和主动外呼中，对方表示结束通话（说再见、要求挂断/关掉，或说「没事了」「不用了」等）时，AI 先道别再通过 HFP 挂断电话
 - 本地回声、板上回声、拨出下行音频检测等分阶段诊断模式
 - MiniMax/百炼模式保存每通电话的上下行 WAV 录音
 
@@ -78,7 +78,7 @@ MiniMax 模式使用：
 - 语音识别：默认优先使用本机 SenseVoice（见下节）；本机不可用时回退到 MiniMax `asr-1.0`（`/v1/speech_to_text`），也可用 `--asr minimax` / `--asr local` 强制选择
 - 语言模型：默认 `DeepSeek-Flash`（M Plan 内的 DeepSeek V4.1 Flash，关闭思考以降低延迟），可用 `--model` 或 `MINIMAX_MODEL` 覆盖为 `MiniMax-M3.1-Flash` / `MiniMax-M4` 等
 - 语音合成：默认 `speech-2.8-turbo`，使用 WebSocket 流式接口（`wss://api.minimax.cn/ws/v1/t2a_v2`）并在整通电话内复用连接，按标点把 LLM 增量文本切成分句尽早送出，流式输出 16 kHz / 8 kHz PCM
-- 音色：默认 `Chinese_casual_guide_nv1`，可用 `--voice` 或 `MINIMAX_VOICE` 覆盖
+- 音色：默认 `Chinese (Mandarin)_Wise_Women`（阅历姐姐，中年女声），可用 `--voice` 或 `MINIMAX_VOICE` 覆盖
 
 MiniMax 目前没有端到端 Realtime 语音 API，因此采用分段式流水线。默认 VAD 静音等待为 500 ms，可用 `--silence-ms` 调整。
 
@@ -95,7 +95,7 @@ export DASHSCOPE_API_KEY="sk-..."
 - 语音识别：同样默认优先使用本机 SenseVoice；本机不可用时回退到百炼 `qwen3-asr-flash`（OpenAI 兼容 `chat/completions`），也可用 `--asr bailian` / `--asr local` 强制选择，模型可用 `--asr-model` 或 `BAILIAN_ASR_MODEL` 覆盖
 - 语言模型：默认 `qwen-flash`（关闭思考以降低延迟），使用 OpenAI 兼容接口 `https://dashscope.aliyuncs.com/compatible-mode/v1`，可用 `--model` 或 `BAILIAN_MODEL` 覆盖为 `qwen-plus` 等支持工具调用的模型
 - 语音合成：默认 `qwen3-tts-flash-realtime`，使用 WebSocket 实时接口（`wss://dashscope.aliyuncs.com/api-ws/v1/realtime`）并在整通电话内复用会话，按标点把 LLM 增量文本切成分句提交，流式输出 16 kHz / 8 kHz PCM，模型可用 `--tts-model` 或 `BAILIAN_TTS_MODEL` 覆盖
-- 音色：默认 `Cherry`，可用 `--voice` 或 `BAILIAN_VOICE` 覆盖
+- 音色：默认 `Katerina`（卡捷琳娜，成熟女声），可用 `--voice` 或 `BAILIAN_VOICE` 覆盖
 
 百炼模式与 MiniMax 一样采用分段式流水线，默认 VAD 静音等待为 500 ms，可用 `--silence-ms` 调整。
 
@@ -379,12 +379,60 @@ nohup .venv/bin/python host/phone_assistant.py --port /dev/cu.usbserial-130 --au
 
 最终外呼验证（`--call 13120657805 --purpose "确认对方明天下午三点是否有空参加线上会议"`）：通话正常、首段语音回传耗时 1289 ms / 1216 ms，结束时 `STAT` 四项全部为 0，此前持续的“呼呼”和大多数“呲呲”已消失。录音分析显示剩余个别“呲”的位置（如「下午三点方便」附近）在上行 TTS 波形中并无断点，属于音色齿音经 mSBC / 安卓通话链路后的残留，当前选择保持现状观察。
 
+## Pipecat 试验实现（自定义串口 transport）
+
+`host/phone_assistant_pipecat.py` 用 Pipecat 框架重新实现了分段式语音通话，把现有串口 PH 帧协议封装成自定义 transport：
+
+- `SerialInputTransport` 把板端 `CAPTURE` 下行 PCM 包成 `InputAudioRawFrame`
+- `SerialOutputTransport` 把 `OutputAudioRawFrame` 按原 `play_model` 的预填充（<60 ms 突发、最多提前 250 ms）与串口限速（16 kHz 每 15 ms 一帧、8 kHz 每 8 ms）写回 `PLAY` 帧
+- 流水线：serial input → SenseVoice（或远程 ASR）→ 用户聚合器（Silero VAD + `SpeechTimeoutUserTurnStopStrategy`，静音阈值与原实现一致）→ LLM（MiniMax / 百炼 OpenAI 兼容接口）→ TTS（复用原 `TtsSession` / `BailianTtsSession`，保留按标点自然分句的 `ClauseAggregator`）→ serial output
+- 打断依赖本期固件新增的 `FLUSH` 帧（旧固件会忽略该帧，无法清空板端缓冲）
+- 支持 MiniMax / 百炼、`--record` 录音、`hangup_call` 工具挂断、外呼 `--call`；默认仍是半双工（机器人播报时忽略下行音频），`--barge-in` 打开打断：检测到对方说话时 host 发送 `FLUSH` 帧（固件 `xStreamBufferReset(playback_pcm)` 并回 `FLUSH_OK`），同时重置发送节奏并丢弃在途的旧音频块
+
+安装与运行：
+
+```sh
+python3.12 -m venv .venv-pipecat
+.venv-pipecat/bin/python -m pip install -r host/requirements-pipecat.txt
+.venv-pipecat/bin/python host/phone_assistant_pipecat.py --port /dev/cu.usbserial-130 --auto-answer --provider minimax
+```
+
+无开发板仿真（FakeLink 按实时速率喂入 16 kHz WAV，并记录回传的 PLAY 音频）：
+
+```sh
+say -v Tingting -o turn1.aiff "请问你叫什么名字"
+afconvert -f WAVE -d LEI16@16000 -c 1 turn1.aiff turn1.wav
+.venv-pipecat/bin/python host/pipecat_sim.py turn1.wav --provider minimax
+```
+
+2026-12-30 无开发板仿真结果（本地 SenseVoice ASR + 真实云端 LLM/TTS）：
+
+- MiniMax：多轮对话与 `hangup_call` 挂断成功，首段语音回传约 1.0–1.3 s（LLM 首字约 0.6–1.0 s，TTS 首包约 0.17–0.26 s 后），`--record` 录音正常
+- 百炼：首段语音回传约 0.46 s（LLM 首字 255 ms，TTS 首包 174 ms）
+
+2026-12-30 真实开发板验证（`--call 15905694183 --provider bailian --record`，HFP 16 kHz）：
+
+- 对方「可以」→ 助手回复，首段语音回传 502 ms（LLM 首字 273 ms，TTS 首包 475 ms）
+- 对方「你能给我讲个故事吗？」→ 讲了一个约 30 秒的小故事，首段语音回传 474 ms（LLM 首字 208 ms，TTS 首包 459 ms）
+- 对方「好了，你挂了吧？」→ 助手道别，首段语音回传 468 ms（LLM 首字 217 ms，TTS 首包 424 ms），0.8 秒后发出挂断，板端 `HANGUP_OK`
+- 板端统计 `[板端] STAT underrun=0/0 playdrop=0 rxdrop=0 resync=1`（出现 1 次帧重同步，其余无欠载/丢帧）
+- 上下行录音保存正常（16 kHz，约 52 s / 42 s）
+
+2026-12-30 打断（`--barge-in`）真实开发板验证（`--call 15905694183 --provider bailian`）：
+
+- 开场白播报中对方说「喂」→ 日志「打断：已清空板端播放缓冲」+ `[板端] FLUSH_OK`，开场白被截断，重新识别并回复，首段语音回传 696 ms
+- 「可以听到。」→ 回复 471 ms；两次「讲个故事」→ 回复 458/542 ms
+- 道别播报中再次打断 → `FLUSH_OK`，首段语音回传 9 ms
+- 通话结束统计 `[板端] STAT underrun=10/2160 playdrop=0 rxdrop=0 resync=2`（累计约 67 ms 空心帧，来自打断/清空切换瞬间）
+
+无开发板仿真仅用于快速回归：固定音量的测试 WAV 经 `say` 合成，句内停顿较长时会被 VAD 切句，属于测试素材问题。
+
 ## 已知限制
 
 - 原型为半双工轮次对话：AI 播报时会暂停向模型上传对方音频，不支持打断。
 - MiniMax 分段式流水线延迟高于 OpenAI Realtime，受 VAD 静音等待（默认 500 ms）、ASR、LLM 和 TTS 影响。
 - 目前没有 DTMF 按键发送能力，无法操作需要按键的语音菜单。
-- AI 只在对方明确表示结束通话或要求挂断时调用 `hangup_call`，不会在其他情况下主动挂断。
+- AI 在对方表示结束通话（再见、挂断、关掉、没事了、不用了等结束语）时调用 `hangup_call`，对方只是停顿或仍在提问时不会主动挂断。
 
 ## 排查
 

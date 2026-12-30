@@ -40,6 +40,7 @@ enum frame_type {
     LIST_BONDS = 5,
     CLEAR_BONDS = 6,
     DUMP_LOG = 7,
+    FLUSH = 8,
     STATUS = 16,
     RING = 17,
     START = 18,
@@ -686,6 +687,14 @@ static void handle_serial(phone_t *phone, uint8_t type, const uint8_t *data, siz
             notice("HANGUP_OK");
         } else {
             notice("HANGUP_ERR");
+        }
+    } else if (type == FLUSH && size == 0) {
+        if (atomic_load(&streaming) && atomic_load(&stream_mode) == HOST_AUDIO) {
+            xStreamBufferReset(playback_pcm);
+            // The forced silence after a flush is an intentional interrupt,
+            // not an underrun.
+            atomic_store(&last_play_ms, (int)(esp_timer_get_time() / 1000) - 1000);
+            notice("FLUSH_OK");
         }
     } else if (type == LIST_BONDS && size == 0) {
         board_log("list bonds requested");

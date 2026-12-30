@@ -1,0 +1,2 @@
+-r requirements.txt
+pipecat-ai[silero]>=1.19
