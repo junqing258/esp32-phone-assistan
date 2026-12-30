@@ -110,7 +110,7 @@ async def main():
     ap.add_argument("wav", nargs="+", help="16 kHz mono WAV utterances to play as the caller")
     ap.add_argument("--provider", choices=("minimax", "bailian"), default="minimax")
     ap.add_argument("--asr", choices=("auto", "minimax", "bailian", "local"), default="local")
-    ap.add_argument("--barge-in", action="store_true")
+    ap.add_argument("--barge-in", action=argparse.BooleanOptionalAction, default=True)
     ap.add_argument("--purpose", default=None)
     ap.add_argument("--call", default=None, help="simulate an outbound call")
     ap.add_argument("--record", default=None)

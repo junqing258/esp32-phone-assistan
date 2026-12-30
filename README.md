@@ -387,7 +387,7 @@ nohup .venv/bin/python host/phone_assistant.py --port /dev/cu.usbserial-130 --au
 - `SerialOutputTransport` 把 `OutputAudioRawFrame` 按原 `play_model` 的预填充（<60 ms 突发、最多提前 250 ms）与串口限速（16 kHz 每 15 ms 一帧、8 kHz 每 8 ms）写回 `PLAY` 帧
 - 流水线：serial input → SenseVoice（或远程 ASR）→ 用户聚合器（Silero VAD + `SpeechTimeoutUserTurnStopStrategy`，静音阈值与原实现一致）→ LLM（MiniMax / 百炼 OpenAI 兼容接口）→ TTS（复用原 `TtsSession` / `BailianTtsSession`，保留按标点自然分句的 `ClauseAggregator`）→ serial output
 - 打断依赖本期固件新增的 `FLUSH` 帧（旧固件会忽略该帧，无法清空板端缓冲）
-- 支持 MiniMax / 百炼、`--record` 录音、`hangup_call` 工具挂断、外呼 `--call`；默认仍是半双工（机器人播报时忽略下行音频），`--barge-in` 打开打断：检测到对方说话时 host 发送 `FLUSH` 帧（固件 `xStreamBufferReset(playback_pcm)` 并回 `FLUSH_OK`），同时重置发送节奏并丢弃在途的旧音频块
+- 支持 MiniMax / 百炼、`--record` 录音、`hangup_call` 工具挂断、外呼 `--call`；**默认开启打断**（`--barge-in`，可用 `--no-barge-in` 回退半双工）：检测到对方说话时 host 发送 `FLUSH` 帧（固件清空播放缓冲并回 `FLUSH_OK`），同时重置发送节奏并丢弃在途的旧音频块
 
 安装与运行：
 
@@ -429,7 +429,7 @@ afconvert -f WAVE -d LEI16@16000 -c 1 turn1.aiff turn1.wav
 
 ## 已知限制
 
-- 原型为半双工轮次对话：AI 播报时会暂停向模型上传对方音频，不支持打断。
+- 原 `phone_assistant.py` 原型为半双工轮次对话：AI 播报时会暂停向模型上传对方音频，不支持打断；Pipecat 版默认开启打断（`--no-barge-in` 可回退半双工）。
 - MiniMax 分段式流水线延迟高于 OpenAI Realtime，受 VAD 静音等待（默认 500 ms）、ASR、LLM 和 TTS 影响。
 - 目前没有 DTMF 按键发送能力，无法操作需要按键的语音菜单。
 - AI 在对方表示结束通话（再见、挂断、关掉、没事了、不用了等结束语）时调用 `hangup_call`，对方只是停顿或仍在提问时不会主动挂断。

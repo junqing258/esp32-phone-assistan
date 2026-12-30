@@ -954,8 +954,9 @@ def main():
     parser.add_argument("--record", metavar="DIR", help="save call audio as WAV files in DIR")
     parser.add_argument(
         "--barge-in",
-        action="store_true",
-        help="let the caller interrupt the bot (default: ignore downlink audio while the bot speaks, like the original pipeline)",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="let the caller interrupt the bot (default: enabled; --no-barge-in ignores downlink audio while the bot speaks)",
     )
     args = parser.parse_args()
     if args.call and args.mode is not None:
