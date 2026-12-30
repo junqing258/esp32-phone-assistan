@@ -1,0 +1,11 @@
+name: incoming_silence_no_hangup
+description: 对方停顿/沉默时不应主动挂断
+call_type: incoming
+turns:
+  - say: "你好，我想咨询一下。"
+tail_silence_ms: 2500
+expect:
+  min_turns: 1
+  max_turns: 1
+  hangup: false
+  max_ttfa_ms: 3000

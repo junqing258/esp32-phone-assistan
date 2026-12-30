@@ -1,0 +1,12 @@
+name: outbound_busy
+description: 外呼时对方表示在忙，应简短回应并在对方要求时挂断
+call_type: outbound
+purpose: "确认对方明天下午三点是否有空参加线上会议"
+turns:
+  - say: "我现在在开会，晚点再说吧。"
+  - say: "就这样，挂了吧。"
+expect:
+  min_turns: 2
+  max_turns: 2
+  hangup: true
+  max_ttfa_ms: 3000

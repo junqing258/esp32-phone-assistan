@@ -427,6 +427,27 @@ afconvert -f WAVE -d LEI16@16000 -c 1 turn1.aiff turn1.wav
 
 无开发板仿真仅用于快速回归：固定音量的测试 WAV 经 `say` 合成，句内停顿较长时会被 VAD 切句，属于测试素材问题。
 
+## 评测（evals）
+
+`evals/` 提供无开发板回放评测：用脚本化来电方语音驱动同一条 Pipecat 流水线，记录逐轮时间戳事件，输出延迟、内容与挂断检查结果。详见 [`evals/README.md`](evals/README.md)。
+
+```sh
+# 运行全部用例（需要 DASHSCOPE_API_KEY 或 MINIMAX_API_KEY）
+.venv-pipecat/bin/python evals/run_eval.py --provider bailian --asr local
+
+# 只跑指定用例 / 查看列表
+.venv-pipecat/bin/python evals/run_eval.py --case barge_in
+.venv-pipecat/bin/python evals/run_eval.py --list
+
+# 指标与检查逻辑单元测试（无需网络）
+.venv-pipecat/bin/python -m unittest discover -s evals/tests -v
+```
+
+- 指标包括：首响延迟 TTFA（对方说完 → 首个回传音频）、LLM 首字、TTS 首包、打断响应延迟（检测到对方开口 → `FLUSH`）、轮次数、是否按预期挂断、禁语/关键词检查。
+- 真实通话可用 Pipecat 版的 `--events logs/events.jsonl` 落盘同样的逐轮事件，用于 badcase 分析或从线上录音积累回归用例。
+- 运行结果默认写入 `evals/results/<时间戳>/`（`report.md`、`summary.json`、逐用例事件日志与回传音频），全部通过退出码为 0，适合接入 CI。
+- 评测也暴露并修复了一个真实问题：打断时 `SerialTTSService.on_audio_context_interrupted` 原先同步等待 TTS WebSocket 关闭，导致 `InterruptionFrame` 延迟到达输出端（仿真中约 2 s 才 `FLUSH`）；现改为后台关闭并切换新 sink，打断响应恢复到毫秒级。
+
 ## 已知限制
 
 - 原 `phone_assistant.py` 原型为半双工轮次对话：AI 播报时会暂停向模型上传对方音频，不支持打断；Pipecat 版默认开启打断（`--no-barge-in` 可回退半双工）。

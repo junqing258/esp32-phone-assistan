@@ -1,0 +1,12 @@
+name: incoming_repeat_question
+description: 多轮重复提问后正常结束
+call_type: incoming
+turns:
+  - say: "明天北京天气怎么样？"
+  - say: "你再说一遍，明天北京天气怎么样？"
+  - say: "好的，我知道了，再见。"
+expect:
+  min_turns: 3
+  max_turns: 3
+  hangup: true
+  max_ttfa_ms: 3000

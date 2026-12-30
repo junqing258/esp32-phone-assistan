@@ -1,0 +1,13 @@
+name: outbound_meeting
+description: 外呼确认会议时间，对方确认后道别挂断
+call_type: outbound
+purpose: "确认对方明天下午三点是否有空参加线上会议"
+turns:
+  - say: "可以，我有空。"
+  - say: "好的，那明天见，再见。"
+expect:
+  min_turns: 2
+  max_turns: 2
+  hangup: true
+  must_contain_any: ["三点", "会议"]
+  max_ttfa_ms: 3000

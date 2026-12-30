@@ -1,0 +1,1585 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>LyraT 电话助手 · 技术文档</title>
+<style>
+  :root {
+    --bg: #070b14;
+    --panel: rgba(18, 27, 45, 0.72);
+    --line: rgba(120, 160, 220, 0.16);
+    --line-strong: rgba(120, 200, 255, 0.34);
+    --text: #e8eefb;
+    --muted: #8d9bb5;
+    --dim: #64718a;
+    --cyan: #3dd6f5;
+    --teal: #2ee6a6;
+    --violet: #8b7bff;
+    --amber: #ffb454;
+    --pink: #ff7aa8;
+    --mono: "SF Mono", "JetBrains Mono", "Cascadia Code", Menlo, Consolas, monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", sans-serif;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html { scroll-behavior: smooth; scroll-padding-top: 76px; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--sans);
+    line-height: 1.78;
+    -webkit-font-smoothing: antialiased;
+  }
+  body::before {
+    content: "";
+    position: fixed; inset: 0; pointer-events: none; z-index: 0;
+    background:
+      radial-gradient(900px 500px at 85% -5%, rgba(61, 214, 245, .11), transparent 60%),
+      radial-gradient(700px 500px at 0% 15%, rgba(139, 123, 255, .1), transparent 60%);
+  }
+  a { color: var(--cyan); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+
+  /* top bar */
+  .topbar {
+    position: sticky; top: 0; z-index: 60;
+    background: rgba(7, 11, 20, .82);
+    backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
+    border-bottom: 1px solid var(--line);
+  }
+  .topbar-inner {
+    max-width: 1320px; margin: 0 auto; padding: 11px 24px;
+    display: flex; align-items: center; gap: 16px;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; color: var(--text); font-weight: 700; font-size: 15px; white-space: nowrap; }
+  .brand:hover { text-decoration: none; }
+  .brand-mark {
+    width: 28px; height: 28px; border-radius: 8px;
+    background: linear-gradient(135deg, var(--cyan), var(--violet));
+    display: grid; place-items: center; color: #071019; font-weight: 800; font-size: 12px;
+  }
+  .brand .sep { color: var(--dim); font-weight: 400; }
+  .brand .doc { color: var(--muted); font-weight: 500; }
+  .top-links { margin-left: auto; display: flex; gap: 6px; font-size: 13.5px; }
+  .top-links a { color: var(--muted); padding: 5px 12px; border-radius: 999px; border: 1px solid transparent; }
+  .top-links a:hover { color: var(--text); background: rgba(120, 160, 220, .1); text-decoration: none; }
+  .top-links a.cur { color: var(--cyan); border-color: rgba(61, 214, 245, .28); background: rgba(61, 214, 245, .06); }
+
+  .layout { position: relative; z-index: 1; max-width: 1320px; margin: 0 auto; padding: 0 24px; display: grid; grid-template-columns: 248px minmax(0, 1fr); gap: 48px; }
+
+  /* sidebar */
+  aside { position: sticky; top: 62px; align-self: start; height: calc(100vh - 62px); overflow-y: auto; padding: 28px 4px 40px 0; scrollbar-width: thin; }
+  aside .toc-title { font-family: var(--mono); font-size: 11px; letter-spacing: .16em; color: var(--dim); text-transform: uppercase; margin-bottom: 10px; }
+  aside ol { list-style: none; }
+  aside ol ol { margin-left: 12px; padding-left: 10px; border-left: 1px solid var(--line); margin-top: 2px; margin-bottom: 6px; }
+  aside a {
+    display: block; color: var(--muted); font-size: 13.5px; padding: 5px 10px; border-radius: 8px;
+    line-height: 1.45; border-left: 2px solid transparent; margin-left: -2px;
+  }
+  aside ol ol a { font-size: 12.8px; padding: 4px 8px; color: #7d8aa3; }
+  aside a:hover { color: var(--text); background: rgba(120, 160, 220, .08); text-decoration: none; }
+  aside a.active { color: var(--cyan); background: rgba(61, 214, 245, .08); }
+  aside top { display: block; }
+
+  /* content */
+  main { min-width: 0; padding: 42px 0 100px; }
+  .doc-head { padding-bottom: 28px; border-bottom: 1px solid var(--line); margin-bottom: 14px; }
+  .doc-head .eyebrow { font-family: var(--mono); font-size: 12px; letter-spacing: .16em; color: var(--cyan); text-transform: uppercase; }
+  .doc-head h1 { font-size: clamp(30px, 4vw, 44px); letter-spacing: -.02em; line-height: 1.2; margin-top: 10px; font-weight: 800; }
+  .doc-head .grad { background: linear-gradient(100deg, var(--cyan), var(--teal) 50%, var(--violet)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+  .doc-head p { color: var(--muted); margin-top: 14px; max-width: 800px; font-size: 16px; }
+  .meta-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 18px; }
+  .meta-row span { font-family: var(--mono); font-size: 12px; color: #a9b8d2; border: 1px solid var(--line); background: rgba(18, 27, 45, .6); padding: 3px 10px; border-radius: 7px; }
+
+  section.chapter { padding-top: 34px; }
+  h2 {
+    font-size: clamp(23px, 2.6vw, 30px); font-weight: 750; letter-spacing: -.01em; line-height: 1.3;
+    display: flex; align-items: baseline; gap: 12px; margin-bottom: 14px;
+  }
+  h2 .no { font-family: var(--mono); font-size: 14px; color: var(--cyan); font-weight: 500; letter-spacing: .04em; }
+  h3 { font-size: 19px; font-weight: 680; margin: 30px 0 10px; letter-spacing: -.005em; }
+  h4 { font-size: 15.5px; font-weight: 650; margin: 20px 0 6px; color: #cdd9ee; }
+  p { color: #b5c2d8; font-size: 15px; margin: 10px 0; }
+  p b, li b { color: var(--text); font-weight: 620; }
+  ul.doc, ol.doc { margin: 10px 0 10px 4px; padding-left: 20px; display: grid; gap: 5px; }
+  ul.doc li, ol.doc li { color: #b5c2d8; font-size: 14.5px; }
+  ul.doc li::marker { color: var(--cyan); }
+  ol.doc li::marker { color: var(--cyan); font-family: var(--mono); font-size: 13px; }
+  code {
+    font-family: var(--mono); font-size: 13px; color: #9fd8e8;
+    background: rgba(61, 214, 245, .07); border: 1px solid rgba(61, 214, 245, .1);
+    padding: 1px 6px; border-radius: 5px; white-space: nowrap;
+  }
+  pre code { background: none; border: none; padding: 0; white-space: pre; color: inherit; font-size: 12.8px; }
+  pre {
+    margin: 14px 0; padding: 18px 20px; border-radius: 14px;
+    background: rgba(5, 9, 17, .85); border: 1px solid var(--line);
+    font-family: var(--mono); font-size: 12.8px; line-height: 1.8; color: #bcd0ee;
+    overflow-x: auto; tab-size: 2;
+  }
+  pre .c { color: var(--dim); }
+  pre .k { color: var(--cyan); }
+  pre .g { color: var(--teal); }
+  pre .y { color: var(--amber); }
+  pre .v { color: #b9a7ff; }
+  pre .p { color: #ff8fb4; }
+
+  .callout {
+    margin: 16px 0; padding: 14px 18px; border-radius: 12px;
+    border: 1px solid var(--line); border-left: 3px solid var(--cyan);
+    background: rgba(61, 214, 245, .045); font-size: 14px; color: #b5c2d8;
+  }
+  .callout.warn { border-left-color: var(--amber); background: rgba(255, 180, 84, .05); }
+  .callout.ok { border-left-color: var(--teal); background: rgba(46, 230, 166, .05); }
+  .callout b { color: var(--text); }
+  .callout .t { display: block; font-weight: 650; color: var(--text); margin-bottom: 2px; font-size: 14px; }
+
+  .table-wrap { margin: 14px 0; border: 1px solid var(--line); border-radius: 14px; overflow-x: auto; background: rgba(12, 19, 34, .6); }
+  table { width: 100%; border-collapse: collapse; font-size: 13.6px; min-width: 560px; }
+  th {
+    text-align: left; font-weight: 600; color: #c6d3ea; font-size: 12.5px; letter-spacing: .03em;
+    padding: 11px 14px; background: rgba(120, 160, 220, .07); border-bottom: 1px solid var(--line); white-space: nowrap;
+  }
+  td { padding: 10px 14px; border-bottom: 1px solid rgba(120, 160, 220, .08); color: #aebbd4; vertical-align: top; }
+  tr:last-child td { border-bottom: none; }
+  td code { white-space: nowrap; }
+  td.mono, th.mono { font-family: var(--mono); font-size: 12.5px; }
+  td b { color: var(--text); }
+
+  .cards-2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 14px; margin: 14px 0; }
+  .cards-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin: 14px 0; }
+  .card { border: 1px solid var(--line); border-radius: 14px; padding: 16px 18px; background: var(--panel); }
+  .card h4 { margin: 0 0 6px; font-size: 14.5px; }
+  .card p { font-size: 13.5px; margin: 0; color: var(--muted); }
+  .card .num { font-family: var(--mono); font-size: 11px; color: var(--cyan); letter-spacing: .08em; display: block; margin-bottom: 4px; }
+
+  /* byte layout */
+  .bytes { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0; }
+  .byte { border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; background: rgba(14, 22, 38, .8); min-width: 110px; }
+  .byte .b { font-family: var(--mono); font-size: 12px; color: var(--cyan); }
+  .byte .n { font-size: 13.5px; font-weight: 600; margin-top: 2px; }
+  .byte .d { font-size: 12px; color: var(--dim); }
+  .byte.m { border-color: rgba(139, 123, 255, .32); }
+  .byte.m .b { color: var(--violet); }
+  .byte.v { border-color: rgba(46, 230, 166, .3); }
+  .byte.v .b { color: var(--teal); }
+
+  /* diagram (ASCII-ish in pre) */
+  pre.diagram { background: rgba(8, 13, 24, .7); color: #a9c4e6; line-height: 1.55; font-size: 12.3px; }
+
+  /* mermaid */
+  .mermaid-wrap {
+    margin: 16px 0; padding: 20px 16px; border: 1px solid var(--line); border-radius: 16px;
+    background: rgba(8, 13, 24, .72); overflow-x: auto;
+  }
+  .mermaid-wrap .cap {
+    font-family: var(--mono); font-size: 11px; letter-spacing: .12em; color: var(--dim);
+    text-transform: uppercase; margin-bottom: 12px; padding-left: 4px;
+  }
+  .mermaid { width: 100%; display: flex; justify-content: center; }
+  .mermaid svg { max-width: 100%; height: auto; }
+  .mermaid-fallback { color: var(--muted); font-size: 13.5px; padding: 12px; }
+
+  /* stat strip */
+  .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin: 16px 0; }
+  .stats div { border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; background: var(--panel); }
+  .stats b { display: block; font-family: var(--mono); font-size: 20px; color: var(--teal); line-height: 1.3; }
+  .stats span { font-size: 12.5px; color: var(--muted); }
+
+  .pill { display: inline-block; font-family: var(--mono); font-size: 11px; padding: 1px 8px; border-radius: 999px; border: 1px solid rgba(46, 230, 166, .25); background: rgba(46, 230, 166, .08); color: var(--teal); white-space: nowrap; }
+  .pill.v { border-color: rgba(139, 123, 255, .3); background: rgba(139, 123, 255, .08); color: #b9a7ff; }
+  .pill.y { border-color: rgba(255, 180, 84, .28); background: rgba(255, 180, 84, .08); color: var(--amber); }
+
+  footer { border-top: 1px solid var(--line); margin-top: 40px; padding: 26px 0 0; color: var(--dim); font-size: 13px; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 10px; }
+
+  @media (max-width: 1000px) {
+    .layout { grid-template-columns: 1fr; gap: 0; }
+    aside { display: none; }
+    main { padding-top: 28px; }
+    .cards-3 { grid-template-columns: repeat(2, 1fr); }
+    .stats { grid-template-columns: repeat(2, 1fr); }
+  }
+  @media (max-width: 680px) {
+    .top-links a:not(.cur):not(.home) { display: none; }
+    .cards-2, .cards-3 { grid-template-columns: 1fr; }
+    .brand .doc, .brand .sep { display: none; }
+    p { font-size: 14.5px; }
+    h2 { flex-direction: column; gap: 2px; }
+    main { padding-bottom: 64px; }
+  }
+</style>
+</head>
+<body>
+
+<div class="topbar">
+  <div class="topbar-inner">
+    <a class="brand" href="index.html"><span class="brand-mark">PH</span>LyraT 电话助手<span class="sep">/</span><span class="doc">技术文档</span></a>
+    <div class="top-links">
+      <a class="home" href="index.html">项目介绍</a>
+      <a class="cur" href="tech.html">技术文档</a>
+      <a href="#fw">固件</a>
+      <a href="#proto">协议</a>
+      <a href="#host">主机端</a>
+      <a href="#pipecat">Pipecat</a>
+      <a href="#config">配置</a>
+    </div>
+  </div>
+</div>
+
+<div class="layout">
+  <aside>
+    <div class="toc-title">目录</div>
+    <ol>
+      <li><a href="#overview">1. 文档概览</a></li>
+      <li><a href="#hardware">2. 硬件与接线</a></li>
+      <li><a href="#system">3. 系统架构与调用时序</a>
+        <ol>
+          <li><a href="#arch-layers">3.1 分层系统架构</a></li>
+          <li><a href="#seq-inbound">3.2 一次来电的端到端时序</a></li>
+          <li><a href="#impl-diff">3.3 两套主机实现的差异</a></li>
+        </ol>
+      </li>
+      <li><a href="#fw">4. 板端固件设计</a>
+        <ol>
+          <li><a href="#fw-boot">4.1 启动与蓝牙初始化</a></li>
+          <li><a href="#fw-loop">4.2 主循环与任务模型</a></li>
+          <li><a href="#fw-state">4.3 通话状态机</a></li>
+          <li><a href="#fw-arm">4.4 ARM 模式与心跳</a></li>
+          <li><a href="#fw-audio">4.5 音频收发通路</a></li>
+          <li><a href="#fw-bonds">4.6 配对与重连</a></li>
+          <li><a href="#fw-log">4.7 RAM 环形日志</a></li>
+          <li><a href="#fw-stat">4.8 STAT 统计指标</a></li>
+        </ol>
+      </li>
+      <li><a href="#proto">5. 串口帧协议</a>
+        <ol>
+          <li><a href="#proto-frame">5.1 帧格式</a></li>
+          <li><a href="#proto-table">5.2 帧类型表</a></li>
+          <li><a href="#proto-parse">5.3 解析与重同步</a></li>
+          <li><a href="#proto-seq">5.4 典型交互时序</a></li>
+        </ol>
+      </li>
+      <li><a href="#host">6. 主机端原型实现</a>
+        <ol>
+          <li><a href="#host-map">6.1 模块地图</a></li>
+          <li><a href="#host-conc">6.2 并发模型</a></li>
+          <li><a href="#host-link">6.3 PhoneLink 与串口重连</a></li>
+          <li><a href="#host-vad">6.4 VAD 与投机识别</a></li>
+          <li><a href="#host-tse">6.5 对话、分句与 TTS</a></li>
+          <li><a href="#host-play">6.6 播放节拍控制</a></li>
+          <li><a href="#host-rt">6.7 OpenAI Realtime 分支</a></li>
+          <li><a href="#host-diag">6.8 录音与诊断</a></li>
+        </ol>
+      </li>
+      <li><a href="#pipecat">7. Pipecat 实现与打断</a>
+        <ol>
+          <li><a href="#pc-topo">7.1 流水线拓扑</a></li>
+          <li><a href="#pc-transport">7.2 自定义串口 Transport</a></li>
+          <li><a href="#pc-svc">7.3 服务封装</a></li>
+          <li><a href="#pc-barge">7.4 打断（Barge-in）</a></li>
+          <li><a href="#pc-hangup">7.5 挂断流程</a></li>
+          <li><a href="#pc-sim">7.6 FakeLink 仿真</a></li>
+        </ol>
+      </li>
+      <li><a href="#latency">8. 延迟模型与优化</a></li>
+      <li><a href="#quality">9. 音频链路质量</a></li>
+      <li><a href="#config">10. 配置参考</a></li>
+      <li><a href="#test">11. 测试与验证记录</a></li>
+      <li><a href="#limits">12. 已知限制与排障</a></li>
+      <li><a href="#code-map">13. 源码地图</a></li>
+    </ol>
+  </aside>
+
+  <main>
+    <div class="doc-head" id="overview">
+      <div class="eyebrow">Technical Documentation</div>
+      <h1>LyraT 电话助手 <span class="grad">技术文档</span></h1>
+      <p>面向维护者与二次开发者的实现说明：从 ESP32 固件、PH 串口帧协议、主机端分段式语音流水线，到基于 Pipecat 的全双工打断实现，逐层解释「怎么工作、为什么这样设计、如何验证」。</p>
+      <div class="meta-row">
+        <span>固件 ESP-IDF v5.4.4</span>
+        <span>主机 Python 3.12</span>
+        <span>协议 PH v1 · UART 460800</span>
+        <span>代码量 ≈ 1,665 + 1,017 + 836 + 183 行</span>
+        <span>更新 2026-12-30</span>
+      </div>
+    </div>
+
+    <!-- ============================================================ -->
+    <!-- 1. 概览 -->
+    <!-- ============================================================ -->
+    <section class="chapter">
+      <h2><span class="no">01</span>文档概览</h2>
+      <p>LyraT 电话助手把一块 <b>ESP32-LyraT-Mini V1.2</b> 开发板作为蓝牙免提设备（HFP Client）与手机配对，让手机 SIM 卡的来电/去电音频经 USB 串口交给 Mac 上的 Python 服务，由云端 LLM 与 TTS 生成回复并回传。系统由三部分组成，边界清晰：</p>
+
+      <div class="cards-3">
+        <div class="card">
+          <span class="num">FIRMWARE · C</span>
+          <h4>板端固件</h4>
+          <p>只做「蓝牙通话 + 串口桥接 + 缓冲与统计」：不懂业务、不连网络。所有对话逻辑在主机端，板端只按指令接听、拨号、挂断、播放、清缓冲。</p>
+        </div>
+        <div class="card">
+          <span class="num">HOST · PYTHON</span>
+          <h4>主机端语音服务</h4>
+          <p>两套实现共用同一套串口链路层与 TTS 会话层：<code>phone_assistant.py</code> 原生分段式原型（另含 OpenAI Realtime 分支）；<code>phone_assistant_pipecat.py</code> 基于 Pipecat 框架、支持打断。</p>
+        </div>
+        <div class="card">
+          <span class="num">AI CLOUD</span>
+          <h4>语音 AI 服务</h4>
+          <p>ASR / LLM / TTS 三段可替换：MiniMax M Plan、阿里云百炼为分段式提供方；OpenAI Realtime 为端到端可选分支。</p>
+        </div>
+      </div>
+
+      <h4>核心设计约束</h4>
+      <ul class="doc">
+        <li><b>窄带实时音频</b>：蓝牙 SCO mSBC 16 kHz（或 CVSD 8 kHz）、单声道 16-bit PCM，20 ms 一帧（16 kHz 下 640 字节）。</li>
+        <li><b>串口不是无限管道</b>：460800 bps、8N1 下有效带宽约 46,080 B/s，而 16 kHz PCM 实时码率 32,000 B/s，加上每帧 7 字节帧头后余量很小——所有发送节拍都围绕这条约束设计。</li>
+        <li><b>不可靠的 USB 枚举</b>：CP2102N 在 USB 层可能掉线重枚举，主机端必须能自动重连并恢复武装。</li>
+        <li><b>电话是「轮流说话」的</b>：原型按半双工轮次（AI 说话时不听）实现；Pipecat 版通过 <code>FLUSH</code> 帧升级为可打断的全双工。</li>
+        <li><b>可观测性优先</b>：板端有 RAM 环形日志、统计帧 <code>STAT</code>；主机端有分段延迟打点、录音与无硬件仿真。</li>
+      </ul>
+
+      <h4>术语约定</h4>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>术语</th><th>含义</th></tr></thead>
+          <tbody>
+            <tr><td><b>下行 / downlink</b></td><td>对方（手机来电方）的语音：手机 → 蓝牙 SCO → ESP32 → <code>CAPTURE</code> 帧 → 主机。</td></tr>
+            <tr><td><b>上行 / uplink</b></td><td>AI 的回复语音：主机 → <code>PLAY</code> 帧 → ESP32 播放缓冲 → 蓝牙 SCO → 手机对方听到。</td></tr>
+            <tr><td><b>武装（armed）</b></td><td>主机通过 <code>ARM</code> 帧授权板端自动接听/测试；需要每 0.35 s 心跳续期，1.5 s 未续期自动解除。</td></tr>
+            <tr><td><b>受管通话（managed_call）</b></td><td>板端认定「这通电话由主机接管」的状态：自动接听成功或受管外呼；非受管通话会被主动断开音频。</td></tr>
+            <tr><td><b>轮次（turn）</b></td><td>一次「对方说完 → AI 回复播完」的完整交互。</td></tr>
+            <tr><td><b>打断 / Barge-in</b></td><td>AI 播报期间对方开口说话，立即清空板端播放缓冲并丢弃在途音频，转入对新话轮的识别。</td></tr>
+            <tr><td><b>投机 ASR / 投机 LLM</b></td><td>在 VAD 静音等待尚未结束时提前发起识别或生成；若对方继续说话则取消。</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- ============================================================ -->
+    <!-- 2. 硬件 -->
+    <!-- ============================================================ -->
+    <section class="chapter" id="hardware">
+      <h2><span class="no">02</span>硬件与接线</h2>
+      <div class="cards-2">
+        <div class="card">
+          <h4>供电口：Micro-USB · POWER</h4>
+          <p>位于板子上方，接供电并打开板上电源开关。只负责供电，不传数据。</p>
+        </div>
+        <div class="card">
+          <h4>数据口：Micro-USB · UART</h4>
+          <p>位于板子下方，经 CP2102N USB 转串口连接 Mac，识别为 <code>/dev/cu.usbserial-*</code>（当前环境为 <code>-130</code>，重插后编号可能变化）。需使用支持数据传输的线材，建议直连 Mac USB 口。</p>
+        </div>
+      </div>
+      <ul class="doc">
+        <li><b>手机侧</b>：经典蓝牙配对 <code>LyraT Phone Assistant</code>（设备类型为 Hands-Free，CoD minor 0x08）；有「通话音频」开关的手机必须开启。安卓同样支持。</li>
+        <li><b>无需额外蓝牙适配器</b>：手机直接与 ESP32 自带蓝牙通信，Mac 仅通过串口参与。华硕 USB-BT500 在当前链路中未使用。</li>
+        <li><b>固件规格</b>：ESP-IDF v5.4.4，目标 <code>esp32</code>，8 MB Flash；原厂固件备份位于 <code>backups/lyrat-mini-before-prototype-20261221-234036.bin</code>（附 SHA-256）。</li>
+        <li><b>串口独占</b>：同一时刻只能有一个进程打开串口（包括 <code>idf.py monitor</code>）。</li>
+      </ul>
+      <div class="callout warn"><span class="t">串口打开与复位</span>ESP32 自动下载电路通常由 DTR/RTS 组合触发复位。<code>PhoneLink</code> 在打开端口前显式把 <b>DTR 置高、RTS 置低</b>并保持，避免主机端每次打开串口都复位开发板；<code>--dump-log</code> 也因此可以随时执行而不打断通话。</div>
+    </section>
+
+    <!-- ============================================================ -->
+    <!-- 3. 系统架构与调用时序 -->
+    <!-- ============================================================ -->
+    <section class="chapter" id="system">
+      <h2><span class="no">03</span>系统架构与调用时序</h2>
+      <p>系统按职责分为四层：<b>终端</b>（手机 HFP AG）、<b>板端</b>（ESP32 固件）、<b>主机</b>（Mac 上的两套 Python 实现）与<b>能力层</b>（云端 AI 服务与主机内本地 ASR）。层与层之间只有两条物理链路——蓝牙 HFP/SCO 与 USB UART——其余耦合都通过 PH 帧协议与 HTTPS/WSS 完成。</p>
+
+      <h3 id="arch-layers">3.1 分层系统架构</h3>
+      <div class="mermaid-wrap">
+        <div class="cap">系统架构 · 四层视图（终端 → 板端 → 主机 → 能力层）</div>
+        <pre class="mermaid">
+flowchart TB
+  subgraph L1["① 终端层 · 手机 SIM 卡"]
+    direction LR
+    SIM["来电 / 去电<br/>HFP Audio Gateway<br/>蓝牙设备名 LyraT Phone Assistant"]
+  end
+
+  subgraph L2["② 板端层 · ESP32-LyraT-Mini V1.2（ESP-IDF v5.4.4 · FreeRTOS）"]
+    direction LR
+    HFP["HFP Client + HCI 音频<br/>Bluedroid · SCO mSBC 16 kHz / CVSD 8 kHz"]
+    BUF[("StreamBuffer · 播放 16 KB / 采集 8 KB<br/>RAM 环形日志 8 KB<br/>状态机：接听 · 拨号 · 挂断")]
+    FRAME["PH 帧编解码<br/>ARM · PLAY · DIAL · HANGUP<br/>FLUSH · CAPTURE · START · STOP"]
+    HFP <--> BUF <--> FRAME
+  end
+
+  subgraph L3["③ 主机层 · Mac · Python 3.12 asyncio"]
+    direction LR
+    LINK["PhoneLink<br/>帧收发 · 心跳 0.35 s<br/>串口按序列号重连"]
+    P1["phone_assistant.py<br/>webrtcvad · 投机 ASR/LLM<br/>分句 TTS · 半双工轮次"]
+    P2["phone_assistant_pipecat.py<br/>Pipecat Pipeline · Silero VAD<br/>FLUSH 打断 · 全双工"]
+    RT["RealtimeCall<br/>OpenAI Realtime<br/>（可选分支）"]
+    LINK --> P1
+    LINK --> P2
+    LINK --> RT
+  end
+
+  subgraph L4["④ 能力层 · AI 服务（HTTPS / WSS）"]
+    direction LR
+    MM["MiniMax M Plan<br/>DeepSeek-Flash<br/>speech-2.8-turbo"]
+    BL["阿里云百炼<br/>qwen-flash<br/>qwen3-tts-flash-realtime"]
+    ASR["本地 SenseVoice<br/>int8 ONNX · 20–120 ms<br/>（运行在主机内）"]
+    OA["OpenAI Realtime<br/>gpt-realtime-2.1"]
+    MM ~~~ BL ~~~ ASR ~~~ OA
+  end
+
+  L1 <-->|"经典蓝牙 HFP / SCO · mSBC 16 kHz"| L2
+  L2 <-->|"USB UART 460800 bps · PH 帧 · 双向音频 + 控制信令"| L3
+  L3 -.-|"HTTPS / WSS · 主机内调用"| L4
+
+  classDef phone fill:#0e1d2e,stroke:#3dd6f5,color:#dff5fd
+  classDef fw fill:#0d2420,stroke:#2ee6a6,color:#d8fbef
+  classDef host fill:#161733,stroke:#8b7bff,color:#e6e1ff
+  classDef cloud fill:#1c1a2b,stroke:#ffb454,color:#ffe7c4
+  class SIM phone
+  class HFP,BUF,FRAME fw
+  class LINK,P1,P2,RT host
+  class MM,BL,ASR,OA cloud
+  style L1 fill:#0b1424,stroke:#2a4a6a,color:#9fd8e8
+  style L2 fill:#0a1c19,stroke:#1f6f5a,color:#9fe8cb
+  style L3 fill:#11122a,stroke:#4a4290,color:#c9c0ff
+  style L4 fill:#191624,stroke:#7a5a2e,color:#ffd9a0
+        </pre>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>层</th><th>组成</th><th>负责</th><th>不负责</th></tr></thead>
+          <tbody>
+            <tr><td><b>① 终端层</b></td><td>手机 SIM 卡、系统蓝牙 HFP AG</td><td>来电/去电、建立 SCO 语音通道、选择 mSBC 或 CVSD 编码</td><td>任何业务逻辑</td></tr>
+            <tr><td><b>② 板端层</b></td><td>ESP32-LyraT-Mini、ESP-IDF 固件</td><td>HFP Client 状态机、自动接听/拨号/挂断、16 KB 播放缓冲与 8 KB 采集缓冲、PH 帧收发、RAM 日志与 STAT</td><td>网络、ASR/LLM/TTS、对话业务</td></tr>
+            <tr><td><b>③ 主机层</b></td><td><code>phone_assistant.py</code>、<code>phone_assistant_pipecat.py</code></td><td>串口链路与重连、VAD 切句、ASR/LLM/TTS 编排、分句、播放节拍控制、录音与诊断</td><td>蓝牙协议栈、音频编解码</td></tr>
+            <tr><td><b>④ 能力层</b></td><td>MiniMax / 百炼 / OpenAI 云服务、本地 SenseVoice</td><td>语音识别、对话生成（含 <code>hangup_call</code> 工具调用）、语音合成</td><td>电话信令与音频传输</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="cards-2">
+        <div class="card">
+          <span class="num">DATA PLANE · 实线</span>
+          <h4>音频数据面</h4>
+          <p>下行：手机 → SCO → <code>receive_pcm()</code> → 采集缓冲 → <code>CAPTURE</code> 帧 → 主机；上行：主机 → <code>PLAY</code> 帧 → 播放缓冲 → <code>transmit_pcm()</code> → SCO → 手机。跨主机—板端链路的有效吞吐上限约 46 KB/s，是播放节拍设计的出发点。</p>
+        </div>
+        <div class="card">
+          <span class="num">CONTROL PLANE · 虚线</span>
+          <h4>控制与保活</h4>
+          <p>主机每 0.35 s 发 <code>ARM</code> 续期 1.5 s 的武装；板端回 <code>STATUS</code> / <code>RING</code> / <code>START</code> / <code>STOP</code> / <code>NOTICE</code>。断连或进程退出后 1.5 s 内板端自动解除武装并释放音频，不留失控通话。</p>
+        </div>
+      </div>
+
+      <h3 id="seq-inbound">3.2 一次来电的端到端时序</h3>
+      <div class="mermaid-wrap">
+        <div class="cap">Sequence · 来电自动接听 → 多轮对话 → AI 主动挂断</div>
+        <pre class="mermaid">
+sequenceDiagram
+    autonumber
+    participant P as 手机（HFP AG）
+    participant E as ESP32 固件
+    participant H as 主机（Python）
+    participant A as AI 服务
+
+    P->>E: SIM 卡来电振铃
+    E-->>H: RING 帧（SETUP=INCOMING 入队）
+    Note over H: 打印「收到手机来电」<br/>心跳 ARM 每 0.35 s，武装有效期 1.5 s
+    Note over E: 振铃满 1.2 s 且 armed<br/>→ esp_hf_client_answer_call()
+    E->>P: 自动接听
+    P-->>E: 通话建立（CALL=ACTIVE）
+    Note over E: 呼叫后 ≥ 0.7 s<br/>esp_hf_client_connect_audio()
+    P-->>E: SCO 建立，AUDIO=CONNECTED_MSBC（16 kHz）
+    E-->>H: START(16000)
+    H->>A: prewarm：GET /models 预热 HTTPS
+    H->>A: TTS 合成开场白（复用会话）
+    A-->>H: PCM 流 → 追加到 playback
+    H->>E: PLAY 帧（预填充约 100 ms 后每 15 ms 一块）
+    E->>P: 播放缓冲 → SCO → 对方听到
+    P->>E: 对方说话
+    E-->>H: CAPTURE 帧（20 ms / 640 B 下行 PCM）
+    Note over H: VAD 切句（静音 500 ms）<br/>投机 ASR 提前 300 ms 启动 → LLM 流式
+    Note over H,A: 本地 SenseVoice 时 ASR 在主机内完成；<br/>否则上传服务商 ASR
+    H->>A: LLM /chat/completions（SSE 流式）
+    A-->>H: 文本增量
+    H->>A: 按标点分句提交 TTS
+    A-->>H: PCM 流（逐句）
+    H->>E: PLAY 帧（逐句合成回传）
+    P->>E: 「你挂了吧」
+    E-->>H: CAPTURE → 识别
+    H->>A: LLM 返回 hangup_call 工具调用
+    A-->>H: 道别语文本 + 工具调用
+    H->>A: 合成道别语
+    A-->>H: PCM → PLAY 回传
+    Note over H: 播完并等 0.8 s 让板端缓冲排空
+    H->>E: HANGUP 帧
+    E->>P: AT+CHUP（esp_hf_client_reject_call）
+    E-->>H: HANGUP_OK → AUDIO 0 → CALL 0
+    E-->>H: STAT underrun/playdrop/rxdrop/resync + STOP
+    Note over H: 打印统计、保存录音、等待下一通
+        </pre>
+      </div>
+
+      <h3 id="impl-diff">3.3 两套主机实现的差异</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>维度</th><th>phone_assistant.py（原型）</th><th>phone_assistant_pipecat.py</th></tr></thead>
+          <tbody>
+            <tr><td>语音编排</td><td>手写 asyncio 轮次状态机</td><td>Pipecat Pipeline + Worker</td></tr>
+            <tr><td>VAD</td><td><code>webrtcvad</code> 能量/谱判断，帧级驱动</td><td>Silero VAD（Pipecat 聚合器内）</td></tr>
+            <tr><td>打断</td><td>不支持（AI 播报时不接收对方语音）</td><td><b>默认开启</b>，<code>--no-barge-in</code> 可回退半双工</td></tr>
+            <tr><td>投机 ASR / LLM</td><td>支持（静音 300 ms 启动，与静音等待重叠）</td><td>依赖 Pipecat 分段式 STT 与普通流式 LLM</td></tr>
+            <tr><td>服务商</td><td>MiniMax / 百炼 / OpenAI Realtime</td><td>MiniMax / 百炼（复用原 TTS 会话类）</td></tr>
+            <tr><td>首段语音回传</td><td>约 0.65–0.9 s（+500 ms 静音等待 ≈ 1.15–1.3 s）</td><td>真机百炼约 0.46–0.50 s（不含静音等待）</td></tr>
+            <tr><td>代码复用</td><td>核心模块</td><td><code>import phone_assistant as core</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- ============================================================ -->
+    <!-- 4. 固件 -->
+    <!-- ============================================================ -->
+    <section class="chapter" id="fw">
+      <h2><span class="no">04</span>板端固件设计</h2>
+      <p>固件只有一个源文件 <code>firmware/main/phone_assistant.c</code>（836 行），依赖 <code>bt</code>、<code>esp_driver_uart</code>、<code>esp_timer</code>、<code>nvs_flash</code>。核心是一套单线程事件循环 + 一组原子标志和 StreamBuffer，蓝牙回调只把事件入队、音频回调只做缓冲拷贝，全部状态决策都在主循环内完成。</p>
+
+      <h3 id="fw-boot">4.1 启动与蓝牙初始化</h3>
+      <ol class="doc">
+        <li><code>app_main()</code> 创建日志互斥锁、事件队列（24 项）、采集 StreamBuffer（8192 B）与播放 StreamBuffer（16384 B），写入首条日志 <code>boot reset_reason=… log_ring=8192</code>。</li>
+        <li>安装 UART0 驱动：<b>RX/TX 缓冲各 8192 B</b>，波特率 <b>460800</b>。</li>
+        <li><code>bluetooth_init()</code>：<code>nvs_flash_init</code> → 释放 BLE 内存 → 初始化并启用控制器（Classic BT 模式）→ 启用 Bluedroid；设置设备名 <code>LyraT Phone Assistant</code>，IO 能力 <code>ESP_BT_IO_CAP_NONE</code>（Just Works 配对）；设备类型 Class of Device 为 AV 大类 / minor 0x08（Hands-Free）/ Audio+Telephony 服务；注册 HFP Client 回调并 <code>esp_hf_client_init()</code>；设为可连接 + 可发现（General Discoverable）。</li>
+        <li><code>load_last_peer_index()</code> 从 NVS 读取上次成功连接的手机地址，定位 <code>bond_cursor</code> 作为重连起点。</li>
+      </ol>
+      <div class="callout"><span class="t">HCI 音频数据路径</span>蓝牙控制器与 HFP 均配置为 HCI 数据路径（见 <code>firmware/sdkconfig</code>），使 SCO 通话 PCM 能经 UART 送到 Mac；这是早期「控制器与 HFP 音频路径不一致导致通话 PCM 到不了主机」问题的修复结果。</div>
+
+      <h3 id="fw-loop">4.2 主循环与任务模型</h3>
+      <pre><code><span class="k">while</span> (true) {
+    <span class="c">// 1) 串口读取：每次最多 640 B，阻塞上限 10 ms</span>
+    count = uart_read_bytes(UART_NUM_0, bytes, <span class="v">640</span>, pdMS_TO_TICKS(10));
+    <span class="k">if</span> (count &gt; 0) parse_serial(&amp;phone, bytes, count);
+
+    <span class="c">// 2) 排空 HFP 事件队列，更新状态机</span>
+    <span class="k">while</span> (xQueueReceive(events, &amp;event, 0)) update_call(&amp;phone, &amp;event, now);
+
+    <span class="c">// 3) 周期性服务：超时、重连、自动接听、请求音频、开始推流</span>
+    service_call(&amp;phone, now);
+
+    <span class="c">// 4) 首个下行音频到达时上报 BOARD_AUDIO（回声/检测模式）</span>
+    <span class="k">if</span> (streaming &amp;&amp; !audio_reported &amp;&amp; board_audio_received) { audio_reported = true; send_frame(BOARD_AUDIO); }
+
+    <span class="c">// 5) 采集到的对方语音打包成 CAPTURE 帧回传主机</span>
+    captured = xStreamBufferReceive(captured_pcm, bytes, 640, 0);
+    <span class="k">if</span> (captured &amp;&amp; streaming) send_frame(CAPTURE, bytes, captured);
+}</code></pre>
+      <p>与之并行的只有蓝牙协议栈自身任务及两个音频回调：</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>执行体</th><th>上下文</th><th>职责</th><th>关键约束</th></tr></thead>
+          <tbody>
+            <tr><td><b>主循环</b></td><td>app_main 任务</td><td>串口解析、状态机、CAPTURE 上报</td><td>所有 <code>phone_t</code> 字段只在此处修改</td></tr>
+            <tr><td><b>HFP 回调</b> <code>on_hfp_event</code></td><td>Bluedroid 任务</td><td>筛选 5 类事件，拷贝为小型 <code>hfp_event_t</code> 结构入队；音频连接时注册数据回调；把 AUDIO/CALL/SETUP 状态以 <code>NOTICE</code> 文本上报</td><td>队列满时 <code>xQueueSend(…, 0)</code> 丢弃，不阻塞协议栈</td></tr>
+            <tr><td><b>采集回调</b> <code>receive_pcm</code></td><td>蓝牙音频任务</td><td>把 SCO 下行 PCM 写入采集缓冲（回声模式写播放缓冲；检测模式只判断是否出现过幅值 &gt; 64 的样本）</td><td>缓冲空间不足则 <code>capture_drops++</code>；无论是否写入都必须调用 <code>esp_hf_client_outgoing_data_ready()</code></td></tr>
+            <tr><td><b>播放回调</b> <code>transmit_pcm</code></td><td>蓝牙音频任务</td><td>从 16 KB 播放缓冲取 PCM 交给 SCO 发送；不足部分补零</td><td>距上次 <code>PLAY</code> 不足 100 ms 的欠载计入 <code>tx_underruns</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3 id="fw-state">4.3 通话状态机</h3>
+      <p>状态集中在 <code>phone_t</code> 结构体中，无显式 enum，而是由一组布尔标志与时间戳共同表达。理解这些字段是理解固件行为的关键：</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>字段</th><th>含义 / 置位条件</th></tr></thead>
+          <tbody>
+            <tr><td class="mono">connected / profile_ready</td><td>HFP SLC 已连接（<code>CONNECTION_STATE_SLC_CONNECTED</code>）；HFP 服务初始化成功（<code>PROF_STATE_EVT</code>）</td></tr>
+            <tr><td class="mono">armed / mode / arm_until_ms</td><td>是否武装、当前模式（<code>DISABLED=0, HOST_AUDIO=1, BOARD_ECHO=2, BOARD_LISTEN=3</code>）、武装到期时间</td></tr>
+            <tr><td class="mono">test_used</td><td>板上测试（BOARD_ECHO / BOARD_LISTEN）只能使用一次，或武装超时后置位，直到显式 <code>ARM DISABLED</code> 复位</td></tr>
+            <tr><td class="mono">ringing / ring_at_ms</td><td>收到 <code>CALL_SETUP=INCOMING</code> 且无通话时置位，记录振铃起点，并发 <code>RING</code> 帧</td></tr>
+            <tr><td class="mono">call_active</td><td><code>CALL</code> 指示器为 CALL_IN_PROGRESS</td></tr>
+            <tr><td class="mono">managed_call</td><td>受管通话：自动接听调用成功，或受管外呼被检测到</td></tr>
+            <tr><td class="mono">dial_pending / outbound / dial_at_ms</td><td>已发出 <code>DIAL</code> 并等待 <code>CALL_SETUP</code>；外呼标志；拨号时间戳（5 s 未进入拨号状态则清除）</td></tr>
+            <tr><td class="mono">audio_requested / audio_released / audio_rate</td><td>已请求音频连接（避免重复请求）；非受管通话已主动断开音频；当前音频采样率 0 / 8000 / 16000</td></tr>
+            <tr><td class="mono">call_requested_ms / next_connect_ms / audio_reported</td><td>呼叫时间基准（决定 0.7 s 后请求音频、连接超时）；下次尝试重连已配对设备的时间</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h4>HFP 事件如何驱动状态</h4>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>HFP 事件</th><th>状态变化</th></tr></thead>
+          <tbody>
+            <tr><td><code>PROF_STATE_EVT</code></td><td><code>profile_ready = (state == INIT_SUCCESS)</code></td></tr>
+            <tr><td><code>CONNECTION_STATE_EVT</code></td><td>每次都把 <code>next_connect_ms</code> 推迟 8 s；SLC 连接 → <code>connected=true</code>、记录 <code>peer</code> 并写入 NVS；断开 → 清空连接/振铃/通话/音频状态并 <code>finish_call()</code></td></tr>
+            <tr><td><code>AUDIO_STATE_EVT</code></td><td>连接时注册 <code>receive_pcm/transmit_pcm</code>；<code>CONNECTED_MSBC</code> → 16000 Hz，<code>CONNECTED</code> → 8000 Hz，断开 → 0，若正在推流则 <code>finish_call()</code>；同时通过 <code>NOTICE</code> 输出 <code>AUDIO n</code></td></tr>
+            <tr><td><code>CIND_CALL_EVT</code></td><td>从通话中变为 <code>NO_CALLS</code> → <code>finish_call()</code>；<code>call_active</code> 同步更新；输出 <code>CALL n</code></td></tr>
+            <tr><td><code>CIND_CALL_SETUP_EVT</code></td><td>INCOMING → 置 <code>ringing</code>、发 <code>RING</code>；OUTGOING_DIALING/ALERTING → 若属于受管外呼（BOARD_LISTEN 已武装，或 HOST_AUDIO 且 <code>outbound</code>）且尚未受管，则置 <code>managed_call=true</code> 并清 <code>dial_pending</code>；其他 → 清 <code>ringing</code>；输出 <code>SETUP n</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="callout warn"><span class="t">历史坑：出站误清受管状态</span>早期版本在收到 <code>SETUP 3</code>（拨号中/振铃）时误清了 <code>managed_call</code>，导致外呼刚接通音频就被固件主动断开。现在的逻辑按「是否受管外呼」区分处理，并在 <code>finish_call</code> 时统一清理。</div>
+
+      <h4><code>service_call()</code> 的检查顺序（每轮主循环执行）</h4>
+      <ol class="doc">
+        <li><b>武装超时</b>：<code>armed &amp;&amp; now ≥ arm_until_ms</code> → 板上测试模式置 <code>test_used</code>，<code>disarm()</code>。</li>
+        <li><b>拒绝非受管通话音频</b>：已连接、通话中、非受管、有音频且尚未释放 → <code>esp_hf_client_disconnect_audio()</code>，打印 <code>unmanaged call, disconnect audio</code>。保证板子只代理自己的通话。</li>
+        <li><b>重连已配对设备</b>：<code>armed &amp;&amp; profile_ready &amp;&amp; !connected &amp;&amp; now ≥ next_connect_ms</code> → 每 8 s 轮询一次全部绑定设备。</li>
+        <li><b>拨号挂起超时</b>：<code>dial_pending</code> 超过 5 s（<code>ANSWER_TIMEOUT_MS</code>）→ 清 <code>dial_pending/outbound</code>。</li>
+        <li>未武装或未连接 → 返回。</li>
+        <li><b>受管通话连接超时</b>：<code>managed_call &amp;&amp; !call_active</code> 超时 → <code>finish_call()</code>。外呼或 BOARD_LISTEN 为 <b>20 s</b>，来电接听为 <b>5 s</b>。</li>
+        <li><b>自动接听</b>：非 BOARD_LISTEN、振铃、非受管、未在通话，且振铃满 <b>1.2 s</b>（<code>ANSWER_DELAY_MS</code>）→ <code>esp_hf_client_answer_call()</code>，成功即置 <code>managed_call</code>，记录 <code>call_requested_ms</code>。</li>
+        <li><b>开始推流或请求音频</b>：受管且通话中且未推流时——若已有 <code>audio_rate</code>，重置两个 StreamBuffer、清 <code>audio_reported/board_audio_received</code>、重置统计、发 <code>START(rate)</code> 并置 <code>streaming=true</code>；否则若尚未请求且距呼叫 ≥ <b>700 ms</b>，调用 <code>esp_hf_client_connect_audio(peer)</code>。</li>
+      </ol>
+
+      <h4>关键时序参数</h4>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>常量</th><th>值</th><th>作用</th></tr></thead>
+          <tbody>
+            <tr><td class="mono">SERIAL_BAUD</td><td>460800</td><td>UART0 波特率</td></tr>
+            <tr><td class="mono">MAX_PAYLOAD</td><td>640</td><td>单帧最大负载 = 16 kHz 下 20 ms PCM</td></tr>
+            <tr><td class="mono">ARM_TIMEOUT_MS</td><td>1500</td><td>ARM 心跳续期窗口（主机每 350 ms 发一次）</td></tr>
+            <tr><td class="mono">BOARD_TEST_TIMEOUT_MS</td><td>90000</td><td>板上回声 / 拨出检测测试窗口</td></tr>
+            <tr><td class="mono">HFP_RETRY_MS</td><td>8000</td><td>已配对设备重连轮询间隔</td></tr>
+            <tr><td class="mono">ANSWER_DELAY_MS</td><td>1200</td><td>振铃到自动接听的延迟</td></tr>
+            <tr><td class="mono">ANSWER_TIMEOUT_MS</td><td>5000</td><td>来电接听后等待通话建立；拨号挂起超时</td></tr>
+            <tr><td class="mono">OUTBOUND_TIMEOUT_MS</td><td>20000</td><td>外呼等待对方接听 / 接通超时</td></tr>
+            <tr><td class="mono">音频请求延迟</td><td>700 ms</td><td>呼叫发起后请求 SCO 音频连接（若尚未连接）</td></tr>
+            <tr><td class="mono">日志缓冲</td><td>8192 B / 行 ≤ 192 B</td><td>RAM 环形日志容量与单行上限</td></tr>
+            <tr><td class="mono">MAX_BONDS</td><td>16</td><td>配对列表处理上限</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3 id="fw-arm">4.4 ARM 模式与心跳</h3>
+      <p>武装是主机对板端的「授权」：未武装时板端不自动接听、不拨号、不接受 AI 播放；主机退出或崩溃后约 1.5 s 板端自动解除武装并断开受管通话音频，不会留下失控的通话。</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>模式值</th><th>名称</th><th>行为</th><th>有效期 / 限制</th></tr></thead>
+          <tbody>
+            <tr><td class="mono">0</td><td><code>DISABLED</code></td><td>解除武装，清 <code>test_used</code>（<code>--probe</code> 使用）</td><td>—</td></tr>
+            <tr><td class="mono">1</td><td><code>HOST_AUDIO</code></td><td>自动接听，音频经 <code>CAPTURE/PLAY</code> 交给主机（AI 对话、<code>--echo</code>）</td><td>心跳续期；不排斥其他模式覆盖，但板上测试武装期间不被接受</td></tr>
+            <tr><td class="mono">2</td><td><code>BOARD_ECHO</code></td><td>自动接听一次，<code>receive_pcm</code> 直接写播放缓冲实现板上回声</td><td>90 s 窗口、仅一次（<code>test_used</code>）</td></tr>
+            <tr><td class="mono">3</td><td><code>BOARD_LISTEN</code></td><td>不自动接听；手动拨号时由板端监测下行音频，出现过幅值 &gt; 64 的样本即上报 <code>BOARD_AUDIO</code></td><td>90 s 窗口、仅一次；受管外呼为 20 s 超时</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>每次 <code>ARM</code> 处理完毕板端都会回 <code>STATUS</code> 一字节位图：<code>bit0</code> 已连接、<code>bit1</code> 已武装、<code>bit2</code> 板上测试模式、<code>bit3</code> BOARD_LISTEN。主机 <code>PhoneLink._report_status</code> 只在状态变化时打印，例如 <code>HFP 已连接，自动接听已启用</code>。心跳由 <code>PhoneLink.heartbeat(armed)</code> 每 350 ms 发送一次 <code>ARM</code>。</p>
+
+      <h3 id="fw-audio">4.5 音频收发通路</h3>
+      <div class="mermaid-wrap">
+        <div class="cap">音频通路 · 下行 / 上行 / 打断</div>
+        <pre class="mermaid">
+flowchart TB
+  subgraph DL["下行 · 对方 → 主机"]
+    direction LR
+    RX(["SCO RX"]) --> RP["receive_pcm()"]
+    RP -->|HOST_AUDIO| CAP[("captured_pcm<br/>8 KB StreamBuffer")]
+    CAP --> LOOP["主循环"] --> CAPF["CAPTURE 帧<br/>≤640 B → 主机"]
+    RP -->|BOARD_ECHO| PB[("playback_pcm<br/>板内回声")]
+    PB --> TP1["transmit_pcm()"]
+    RP -->|BOARD_LISTEN| SCAN["扫描幅值大于 64 的样本"] --> BA["BOARD_AUDIO"]
+  end
+
+  subgraph UL["上行 · 主机 → 对方"]
+    direction LR
+    PLAYF["PLAY 帧"] --> HS["handle_serial()"]
+    HS -->|"写入 · 空间不足 playdrop++"| PBM[("playback_pcm<br/>16 KB StreamBuffer")]
+    PBM -->|"取空补零<br/>100 ms 内有 PLAY 则 underrun++"| TP2["transmit_pcm()"] --> TX(["SCO TX"])
+  end
+
+  subgraph BI["打断"]
+    direction LR
+    FL["FLUSH 帧"] --> RST["xStreamBufferReset(playback_pcm)<br/>回拨 last_play_ms 1 s"] --> FOK["NOTICE FLUSH_OK"]
+  end
+
+  DL ~~~ UL ~~~ BI
+
+  classDef down fill:#0e1d2e,stroke:#3dd6f5,color:#dff5fd
+  classDef up fill:#0d2420,stroke:#2ee6a6,color:#d8fbef
+  classDef bi fill:#1c1a2b,stroke:#ffb454,color:#ffe7c4
+  class RX,RP,CAP,LOOP,CAPF,PB,TP1,SCAN,BA down
+  class PLAYF,HS,PBM,TP2,TX up
+  class FL,RST,FOK bi
+  style DL fill:#0b1424,stroke:#2a4a6a,color:#9fd8e8
+  style UL fill:#0a1c19,stroke:#1f6f5a,color:#9fe8cb
+  style BI fill:#191624,stroke:#7a5a2e,color:#ffd9a0
+        </pre>
+      </div>
+      <ul class="doc">
+        <li><b>缓冲容量</b>：播放 16 KB 在 16 kHz / 16-bit 下约 0.5 s，用于吸收 USB 串口与主机调度抖动；采集 8 KB 约 0.25 s。</li>
+        <li><b>PLAY 接收条件</b>：负载非零、长度为偶数（PCM16 对齐）、正在推流且 <code>stream_mode == HOST_AUDIO</code>；空间足够则写入并刷新 <code>last_play_ms</code>，否则 <code>playdrop++</code>。</li>
+        <li><b>欠载判定</b>：<code>transmit_pcm()</code> 在取空到不足一整帧时，仅当距上次有效 <code>PLAY</code> 不足 100 ms 才记一次欠载（字节数为缺口长度）。这样周期性无语音的静默期不会被误记为欠载；<code>FLUSH</code> 后主动把 <code>last_play_ms</code> 回拨 1 s，使打断造成的强制静音也不算欠载。</li>
+        <li><b>推流结束</b>：<code>stop_stream()</code> 仅在 <code>streaming</code> 由真变假时触发：重置两个缓冲 → 上报 <code>STAT</code> → 发 <code>STOP</code> 帧。</li>
+      </ul>
+
+      <h3 id="fw-bonds">4.6 配对与重连</h3>
+      <ul class="doc">
+        <li><b>优先重连上次设备</b>：SLC 连接成功时 <code>remember_peer_index()</code> 把地址写入 NVS（命名空间 <code>phone</code>，键 <code>peer</code>），并把 <code>bond_cursor</code> 指向该设备；下次上电 <code>load_last_peer_index()</code> 恢复游标。</li>
+        <li><b>轮询全部绑定</b>：<code>connect_next_bonded_peer()</code> 从游标起最多尝试 <code>count</code> 个设备，调用 <code>esp_hf_client_connect()</code> 成功的立即返回并推进游标，实现多手机轮流尝试。</li>
+        <li><b>查询 / 清除</b>：<code>LIST_BONDS</code> 返回 <code>BONDS</code> 帧（1 字节数量 + N×6 字节 BD_ADDR）；<code>CLEAR_BONDS</code> 先 <code>disarm</code>、断开 HFP、逐个 <code>esp_bt_gap_remove_bond_device</code>、清 NVS <code>peer</code>、游标归零，最后公告 <code>BONDS_CLEARED n</code>。</li>
+      </ul>
+
+      <h3 id="fw-log">4.7 RAM 环形日志</h3>
+      <p><code>board_log()</code> 维护 8 KB 环形缓冲，每行以 <code>[上电毫秒数] </code> 开头、<code>\n</code> 结尾，单行上限 192 字节（超长截断）。</p>
+      <ul class="doc">
+        <li><b>写入永不阻塞</b>：互斥锁以 0 超时尝试获取，若正被占用则直接丢弃这一行，避免音频/协议栈上下文被日志拖慢。</li>
+        <li><b>整行覆盖</b>：空间不足时从最旧字节开始逐字节丢弃，直到丢掉一个完整行，并累加 <code>log_overwritten</code>，保证读取端永远拿到从行首开始的内容。</li>
+        <li><b>读取</b>：收到 <code>DUMP_LOG</code> 后先在锁内把整个缓冲快照到静态数组，再按 ≤640 B 分片以 <code>LOG</code> 帧发出，最后发 <code>LOG_END</code>（4 字节小端 <code>overwritten</code>）。读取不清空缓冲、不复位板子。</li>
+        <li><b>记录内容</b>：启动与复位原因、蓝牙初始化与重连尝试、profile/连接/音频/通话/来电拨号状态、ARM 切换、自动接听、音频请求、推流启停、超时与断开、所有 <code>NOTICE</code>（含 <code>STAT</code>）、配对请求与清除。</li>
+      </ul>
+
+      <h3 id="fw-stat">4.8 STAT 统计指标</h3>
+      <p>每次推流开始 <code>reset_stats()</code> 清零；推流结束由 <code>report_stats()</code> 以 <code>NOTICE</code> 文本上报，同时写入 RAM 日志：</p>
+      <pre><code>[板端] STAT underrun=&lt;次数&gt;/&lt;字节&gt; playdrop=&lt;n&gt; rxdrop=&lt;n&gt; resync=&lt;n&gt;</code></pre>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>字段</th><th>固件计数点</th><th>非 0 说明</th></tr></thead>
+          <tbody>
+            <tr><td class="mono">underrun</td><td><code>transmit_pcm()</code> 取空且距上次 PLAY &lt; 100 ms</td><td>主机送得不够快或不够早，板端在补零</td></tr>
+            <tr><td class="mono">playdrop</td><td><code>handle_serial(PLAY)</code> 播放缓冲空间不足</td><td>主机突发写入超过板端消耗，16 KB 缓冲被写满</td></tr>
+            <tr><td class="mono">rxdrop</td><td><code>receive_pcm()</code> 采集缓冲空间不足</td><td>主机读 CAPTURE 不及时（或串口堵塞）</td></tr>
+            <tr><td class="mono">resync</td><td><code>parse_serial()</code> 魔数匹配中途失配</td><td>串口层出现丢字节/错位，需查线材、Hub、波特率与负载</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- ============================================================ -->
+    <!-- 5. 协议 -->
+    <!-- ============================================================ -->
+    <section class="chapter" id="proto">
+      <h2><span class="no">05</span>串口帧协议（PH 帧）</h2>
+      <p>主机与板端之间是自定义二进制协议，承载控制信令与裸 PCM 音频，双向全双工。协议定义在两端各自独立实现（C：<code>sum_frame/parse_serial</code>；Python：<code>HEADER = struct.Struct("&lt;4sBH")</code>、<code>PhoneLink.send/frames</code>）。</p>
+
+      <h3 id="proto-frame">5.1 帧格式</h3>
+      <div class="bytes">
+        <div class="byte m"><div class="b">offset 0 · 4 B</div><div class="n">魔数 MAGIC</div><div class="d"><code>50 48 A5 5A</code>（"PH" + 0xA5 0x5A）</div></div>
+        <div class="byte"><div class="b">offset 4 · 1 B</div><div class="n">type</div><div class="d">无符号帧类型，见 5.2</div></div>
+        <div class="byte v"><div class="b">offset 5 · 2 B</div><div class="n">size</div><div class="d">负载长度，小端 uint16，0–640</div></div>
+        <div class="byte"><div class="b">offset 7 · size B</div><div class="n">payload</div><div class="d">控制参数或 PCM 字节流</div></div>
+      </div>
+      <p>帧头固定 7 字节，总帧长 ≤ 647 字节。PCM 均为有符号 16-bit 小端单声道，采样率由 <code>START</code> 帧协商（8000 或 16000 Hz）。<code>START</code> 负载为 2 字节小端采样率；<code>ARM</code> 负载 1 字节模式；<code>STATUS</code> 负载 1 字节位图；<code>LOG_END</code> 负载 4 字节小端覆盖字节数；<code>DIAL</code> 负载为 ASCII 电话号码；<code>NOTICE</code> 为 UTF-8 文本。</p>
+
+      <h3 id="proto-table">5.2 帧类型表</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>方向</th><th>值</th><th>名称</th><th>负载</th><th>语义与板端行为</th></tr></thead>
+          <tbody>
+            <tr><td rowspan="8"><span class="pill v">HOST → BOARD</span></td><td class="mono">1</td><td><b>ARM</b></td><td>1 B 模式</td><td>设置模式 / 续期武装，回 <code>STATUS</code></td></tr>
+            <tr><td class="mono">2</td><td><b>PLAY</b></td><td>PCM（偶数长度）</td><td>写入播放缓冲；仅 HOST_AUDIO 推流中接受</td></tr>
+            <tr><td class="mono">3</td><td><b>DIAL</b></td><td>号码 ASCII（1–31 B）</td><td>调用 <code>esp_hf_client_dial</code>，回 <code>DIAL_OK</code> 或错误码</td></tr>
+            <tr><td class="mono">4</td><td><b>HANGUP</b></td><td>空</td><td>调用 <code>esp_hf_client_reject_call()</code>（AT+CHUP），回 <code>HANGUP_OK</code> 或错误码</td></tr>
+            <tr><td class="mono">5</td><td><b>LIST_BONDS</b></td><td>空</td><td>回 <code>BONDS</code></td></tr>
+            <tr><td class="mono">6</td><td><b>CLEAR_BONDS</b></td><td>空</td><td>解除武装、断开并清除全部配对与 NVS，公告 <code>BONDS_CLEARED n</code></td></tr>
+            <tr><td class="mono">7</td><td><b>DUMP_LOG</b></td><td>空</td><td>回若干 <code>LOG</code> 分片 + <code>LOG_END</code></td></tr>
+            <tr><td class="mono">8</td><td><b>FLUSH</b></td><td>空</td><td>清空播放缓冲（打断），回 <code>FLUSH_OK</code></td></tr>
+            <tr><td rowspan="10"><span class="pill">BOARD → HOST</span></td><td class="mono">16</td><td><b>STATUS</b></td><td>1 B 位图</td><td>bit0 已连接 · bit1 已武装 · bit2 板上测试 · bit3 BOARD_LISTEN</td></tr>
+            <tr><td class="mono">17</td><td><b>RING</b></td><td>空</td><td>收到来电（<code>CALL_SETUP=INCOMING</code>）</td></tr>
+            <tr><td class="mono">18</td><td><b>START</b></td><td>2 B 采样率</td><td>推流开始，音频协商完成</td></tr>
+            <tr><td class="mono">19</td><td><b>STOP</b></td><td>空</td><td>推流结束（此前已发 <code>STAT</code> / <code>NOTICE</code>）</td></tr>
+            <tr><td class="mono">20</td><td><b>CAPTURE</b></td><td>PCM（≤640 B）</td><td>对方下行语音</td></tr>
+            <tr><td class="mono">21</td><td><b>BOARD_AUDIO</b></td><td>空</td><td>回声/检测模式下首次收到下行音频</td></tr>
+            <tr><td class="mono">22</td><td><b>NOTICE</b></td><td>UTF-8 文本</td><td>诊断公告：<code>CALL n</code>、<code>SETUP n</code>、<code>AUDIO n</code>、<code>STAT …</code>、<code>DIAL_*</code>、<code>HANGUP_*</code>、<code>FLUSH_OK</code>、<code>BONDS_CLEARED n</code></td></tr>
+            <tr><td class="mono">23</td><td><b>BONDS</b></td><td>1 B n + n×6 B</td><td>已配对设备地址列表</td></tr>
+            <tr><td class="mono">24</td><td><b>LOG</b></td><td>文本分片 ≤640 B</td><td>RAM 日志分片</td></tr>
+            <tr><td class="mono">25</td><td><b>LOG_END</b></td><td>4 B 小端</td><td>日志结束，值为被覆盖的旧字节数</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h4>板端 NOTICE 错误码一览</h4>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>指令</th><th>可能的 NOTICE</th></tr></thead>
+          <tbody>
+            <tr><td><b>DIAL</b></td><td><code>DIAL_BAD_SIZE</code>（空或 ≥32 B）、<code>DIAL_NOT_CONNECTED</code>、<code>DIAL_DISARMED</code>、<code>DIAL_WRONG_MODE</code>（非 HOST_AUDIO）、<code>DIAL_BUSY</code>（受管或通话中）、<code>DIAL_PENDING</code>（已有外呼挂起）、<code>DIAL_BAD_NUMBER</code>（含 <code>0-9 + * #</code> 以外字符）、<code>DIAL_ERR</code>（底层调用失败）、<code>DIAL_OK</code></td></tr>
+            <tr><td><b>HANGUP</b></td><td><code>HANGUP_NOT_CONNECTED</code>、<code>HANGUP_NO_CALL</code>（既非受管也无通话/振铃）、<code>HANGUP_ERR</code>、<code>HANGUP_OK</code></td></tr>
+            <tr><td><b>FLUSH</b></td><td><code>FLUSH_OK</code>（仅在 HOST_AUDIO 推流中）</td></tr>
+            <tr><td><b>CLEAR_BONDS</b></td><td><code>BONDS_CLEARED &lt;removed&gt;</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3 id="proto-parse">5.3 解析与重同步</h3>
+      <p><b>板端</b> <code>parse_serial()</code> 是逐字节状态机：</p>
+      <ul class="doc">
+        <li>匹配魔数阶段：若字节不等于 <code>magic[used]</code>，且此前已匹配了部分魔数则 <code>serial_resyncs++</code>；若该字节恰为 <code>'P'</code> 则作为新魔数起点 <code>used = 1</code>，否则归零。</li>
+        <li>收满 7 字节帧头后解析 <code>size</code>，若 &gt; 640 直接丢弃重置；</li>
+        <li>收满整帧后调用 <code>handle_serial()</code>；所有 <code>type/size</code> 组合不合法时静默忽略（除显式错误码的指令）。</li>
+      </ul>
+      <p><b>主机</b> <code>PhoneLink.frames()</code> 使用字节缓冲：</p>
+      <ol class="doc">
+        <li>每次从串口读 ≤4096 B（有数据时按 <code>in_waiting</code>，否则阻塞读 1 B、超时 50 ms），经 <code>asyncio.to_thread</code> 交给事件循环；</li>
+        <li><code>find(MAGIC)</code> 丢弃魔数前的噪声；不足 7 字节则保留；<code>size &gt; 640</code> 时丢弃 1 字节后重新扫描；</li>
+        <li>收齐整帧后，先做内建处理：<code>STATUS</code> 更新状态并打印、<code>RING</code> 记 <code>direction="incoming"</code>、<code>NOTICE</code> 打印 <code>[板端] …</code>、<code>BONDS</code> 打印配对列表、<code>STOP</code> 清 <code>direction</code>；</li>
+        <li>最后 <code>yield (kind, payload)</code> 交给上层消费者。</li>
+      </ol>
+
+      <h3 id="proto-seq">5.4 典型交互时序</h3>
+      <p>以下三张时序图对应串口层面的帧交互：前两张是原型与 Pipecat 版共用的接听/外呼/挂断基本流程，第三张是 Pipecat 版独有的打断流程。</p>
+
+      <h4>来电自动接听（HOST_AUDIO）</h4>
+      <div class="mermaid-wrap">
+        <div class="cap">Sequence · 来电自动接听</div>
+        <pre class="mermaid">
+sequenceDiagram
+    autonumber
+    participant H as 主机
+    participant E as ESP32 固件
+    participant P as 手机
+
+    loop 每 0.35 s 心跳，武装有效期 1.5 s
+        H->>E: ARM 01
+        E-->>H: STATUS 03（已连接 + 已武装）
+    end
+    P->>E: 来电振铃（CALL_SETUP=INCOMING）
+    E-->>H: NOTICE "SETUP 1"
+    E-->>H: RING 帧
+    Note over E: 振铃满 1.2 s 且 armed<br/>esp_hf_client_answer_call()
+    E->>P: 自动接听
+    P-->>E: 通话建立（CALL=ACTIVE）
+    E-->>H: NOTICE "CALL 1"
+    Note over E: 呼叫后 ≥ 0.7 s<br/>esp_hf_client_connect_audio()
+    P-->>E: SCO 建立（AUDIO=CONNECTED_MSBC · 16 kHz）
+    E-->>H: NOTICE "AUDIO 3"
+    E-->>H: START 80 3E（小端 0x3E80 = 16000）
+    loop 通话中双向音频
+        E-->>H: CAPTURE 帧（对方语音 PCM）
+        H->>E: PLAY 帧（AI 回复 PCM）
+    end
+    Note over E: 通话结束 → 推流停止
+    E-->>H: NOTICE "STAT underrun=0/0 playdrop=0 rxdrop=0 resync=0"
+    E-->>H: STOP
+        </pre>
+      </div>
+
+      <h4>主动外呼与挂断</h4>
+      <div class="mermaid-wrap">
+        <div class="cap">Sequence · DIAL 外呼 → AI 对话 → HANGUP 挂断</div>
+        <pre class="mermaid">
+sequenceDiagram
+    autonumber
+    participant H as 主机
+    participant E as ESP32 固件
+    participant P as 手机 / 被叫
+
+    Note over H,E: 先确保 armed 且已连接（STATUS &amp; 3 == 3）
+    H->>E: ARM 01（心跳）
+    E-->>H: STATUS 03
+    H->>E: DIAL "10010"
+    Note over E: 校验长度 / 字符集 / 模式 / 忙闲
+    E-->>H: NOTICE DIAL_OK
+    E->>P: esp_hf_client_dial 拨号
+    E-->>H: NOTICE "SETUP 2" → "SETUP 3"
+    Note over E: 出站拨号 / 振铃 → managed_call = true
+    P-->>E: 对方接听，通话建立
+    E-->>H: NOTICE "CALL 1"
+    P-->>E: SCO 建立（AUDIO=CONNECTED_MSBC · 16 kHz）
+    E-->>H: NOTICE "AUDIO 3" + START 16000
+    Note over H: 对方表示结束 → LLM 返回 hangup_call 工具调用
+    H->>E: PLAY 帧流（道别语）
+    Note over H: 等 playback 排空后再等 0.8 s
+    H->>E: HANGUP
+    E->>P: esp_hf_client_reject_call()（AT+CHUP）
+    E-->>H: NOTICE HANGUP_OK
+    E-->>H: NOTICE "AUDIO 0" / "CALL 0"
+    E-->>H: NOTICE "STAT …"
+    E-->>H: STOP
+        </pre>
+      </div>
+
+      <h4>打断（Pipecat 版，AI 播报中对方开口）</h4>
+      <div class="mermaid-wrap">
+        <div class="cap">Sequence · InterruptionFrame → FLUSH → FLUSH_OK</div>
+        <pre class="mermaid">
+sequenceDiagram
+    autonumber
+    participant H as 主机（Pipecat 版）
+    participant E as ESP32 固件
+    participant T as TTS 会话层
+
+    Note over H: bot_speaking = true（AI 正在播报）
+    H->>E: PLAY 帧流（旧回复音频）
+    Note over H: 对方开口 → Silero VAD 判定用户开始说话<br/>聚合器发出下游 InterruptionFrame
+    par 输出传输层 SerialOutputTransport
+        H->>H: generation++，重置 _play_deadline / _next_play_time
+        H->>E: FLUSH（仅 bot_speaking 为真时）
+    and TTS 层 SerialTTSService
+        H->>T: on_audio_context_interrupted<br/>关闭当前会话 · 清空 _TtsSink 队列
+    end
+    E->>E: xStreamBufferReset(playback_pcm)<br/>回拨 last_play_ms 1 s
+    E-->>H: NOTICE FLUSH_OK
+    Note over H: 在途 _write_audio() 发现 generation 变化<br/>丢弃旧音频块，不发出过期帧
+    Note over H: 新话轮：STT → LLM → TTS（重新建连会话）<br/>识别完成后按新节拍发送
+    H->>E: PLAY 帧（新回复音频）
+        </pre>
+      </div>
+    </section>
+
+    <!-- ============================================================ -->
+    <!-- 6. 主机端原型 -->
+    <!-- ============================================================ -->
+    <section class="chapter" id="host">
+      <h2><span class="no">06</span>主机端原型实现（phone_assistant.py）</h2>
+
+      <h3 id="host-map">6.1 模块地图</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>符号</th><th>行号</th><th>职责</th></tr></thead>
+          <tbody>
+            <tr><td class="mono">PhoneLink</td><td>107</td><td>串口打开（DTR/RTS 防复位）、<code>send</code> 组帧、<code>frames()</code> 解析生成器、状态打印、<code>heartbeat()</code></td></tr>
+            <tr><td class="mono">RealtimeCall</td><td>194</td><td>OpenAI Realtime 端到端会话：会话配置、上下行 PCM 重采样 24 kHz↔HFP、<code>hangup_call</code></td></tr>
+            <tr><td class="mono">TtsSession</td><td>338</td><td>MiniMax <code>t2a_v2</code> WebSocket 流式 TTS 会话，跨轮复用</td></tr>
+            <tr><td class="mono">BailianTtsSession</td><td>452</td><td>百炼 Qwen-TTS Realtime WebSocket 会话，跨轮复用，逐句 commit</td></tr>
+            <tr><td class="mono">LocalSenseVoiceAsr</td><td>618</td><td>sherpa-onnx SenseVoice int8 ONNX 本地识别，短英文重试</td></tr>
+            <tr><td class="mono">SpeculativeLlm</td><td>683</td><td>提前启动的 LLM 流式请求包装（队列 + 可取消任务）</td></tr>
+            <tr><td class="mono">MiniMaxCall</td><td>717</td><td>分段式通话核心：VAD、投机 ASR/LLM、分句、TTS、播放、录音、挂断</td></tr>
+            <tr><td class="mono">BailianCall</td><td>1193</td><td>继承 MiniMaxCall，仅重写云端 ASR、预热地址、LLM 请求体、TTS 会话类</td></tr>
+            <tr><td class="mono">diagnostics / manage_bonds / dump_board_log</td><td>1300 / 1330 / 1357</td><td>诊断模式、配对查询清除、板端日志读取</td></tr>
+            <tr><td class="mono">dial_when_ready / console_dial</td><td>1393 / 1403</td><td>等待 <code>STATUS&amp;3==3</code> 后发 <code>DIAL</code>；终端交互输入号码外呼</td></tr>
+            <tr><td class="mono">serve / run_phone / main</td><td>1427 / 1517 / 1560</td><td>主服务循环、串口断线重连外层循环、参数解析与默认值</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3 id="host-conc">6.2 并发模型</h3>
+      <p>整个主机端运行在单个 asyncio 事件循环中，阻塞操作只有两处：串口读（<code>asyncio.to_thread</code>）与终端输入（<code>asyncio.to_thread(sys.stdin.readline)</code>）。串口写 <code>port.write</code> 直接调用（write_timeout=0.2 s）。每一通电话的并发任务如下：</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>任务</th><th>创建位置</th><th>生命周期</th><th>说明</th></tr></thead>
+          <tbody>
+            <tr><td><b>heartbeat</b></td><td><code>serve()</code> 的 <code>run_until_first</code></td><td>整通电话</td><td>每 0.35 s 发 <code>ARM 01</code></td></tr>
+            <tr><td><b>read_phone</b></td><td>同上</td><td>收到 <code>STOP</code> 返回</td><td>消费 <code>link.frames()</code>，处理 <code>START/STOP/CAPTURE</code>，VAD 喂帧</td></tr>
+            <tr><td><b>play_model</b></td><td>同上</td><td>整通电话</td><td>每 5 ms 检查播放队列并按节拍发 <code>PLAY</code>，同时负责首段延迟打点（Realtime 分支中亦负责发送挂断）</td></tr>
+            <tr><td><b>dial_when_ready</b></td><td>有 <code>--call</code> 且未拨过</td><td>发出 <code>DIAL</code> 后挂起等待</td><td>等待武装且连接，置 <code>direction="outbound"</code></td></tr>
+            <tr><td><b>_greet_turn</b></td><td><code>read_phone</code> 收到 <code>START</code></td><td>直到开场白播完</td><td>直接 TTS 合成固定开场白并写入历史</td></tr>
+            <tr><td><b>_turn</b></td><td><code>_finish_utterance()</code></td><td>直到本轮回复播完</td><td>ASR → LLM → 分句 TTS → 等播放排空 → 可选挂断</td></tr>
+            <tr><td><b>投机 ASR / LLM</b></td><td><code>_feed()</code></td><td>被消费或取消</td><td>见 6.4</td></tr>
+            <tr><td><b>prewarm</b></td><td>通话对象创建时</td><td>一次</td><td><code>GET /models</code> 预热到服务商的 HTTPS 连接</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p><code>run_until_first(*operations)</code> 以 <code>asyncio.wait(FIRST_COMPLETED)</code> 等待任一任务结束（异常会原样抛出），随后取消其余任务，作为「一通电话」的任务作用域；外层 <code>while True</code> 重新创建通话对象，因此同一进程可连续处理多通来电。</p>
+
+      <h3 id="host-link">6.3 PhoneLink 与串口重连</h3>
+      <ul class="doc">
+        <li>构造时 <code>serial.Serial(baudrate=460800, timeout=0.05, write_timeout=0.2)</code>，先设置 <code>dtr=True, rts=False</code>，再 <code>open()</code>；<code>OSError/termios.error</code> 统一包装为 <code>serial.SerialException</code>。</li>
+        <li><code>run_phone()</code> 启动时用 <code>comports()</code> 记录目标端口的 <b>USB 序列号</b>；一旦串口抛出 <code>SerialException</code>，打印「串口断开，等待开发板重连」并进入重连循环：每 1.5 s 尝试按序列号重新定位设备路径（重新枚举后 <code>/dev/cu.usbserial-130</code> 可能变成其他编号），成功则打印「串口已重连」。</li>
+        <li>每次退出作用域（含异常）都在 <code>finally</code> 中发送 <code>ARM 00</code> 并关闭端口；<code>--call</code> 且无 <code>--auto-answer</code> 时外呼结束即退出，否则继续等待下一通。</li>
+      </ul>
+
+      <h3 id="host-vad">6.4 VAD 与投机识别</h3>
+      <p><code>MiniMaxCall</code> 使用 <code>webrtcvad.Vad(2)</code>（激进程度 2），按当前 HFP 采样率的 20 ms 帧（<code>rate // 50 * 2</code> 字节）处理 <code>CAPTURE</code> 数据。判定阈值：</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>参数</th><th>值</th><th>说明</th></tr></thead>
+          <tbody>
+            <tr><td class="mono">VAD_SILENCE_MS</td><td>500 ms（<code>--silence-ms</code>）</td><td>说话结束后多久判定一轮结束</td></tr>
+            <tr><td class="mono">VAD_MIN_SPEECH_MS</td><td>300 ms</td><td>语音不足此长度不触发对话（过滤咳嗽、噪声）</td></tr>
+            <tr><td class="mono">VAD_MAX_UTTERANCE_MS</td><td>15000 ms</td><td>单次话轮上限，强制截断</td></tr>
+            <tr><td class="mono">pre_roll</td><td>deque(maxlen=10) = 200 ms</td><td>语音开始前保留的静音帧，拼到话轮开头避免吞字</td></tr>
+            <tr><td class="mono">尾部裁剪</td><td>保留最后 200 ms 静音</td><td><code>_utterance_pcm()</code> 裁掉超出 200 ms 的尾部静音，缩短上传/推理长度</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>状态图（每 20 ms 帧推进一次；处于「说话中」时，每个语音帧 <code>speech_ms += 20</code>、<code>silence_ms</code> 归零，每个非语音帧 <code>silence_ms += 20</code>）：</p>
+      <div class="mermaid-wrap">
+        <div class="cap">VAD 状态机 · 每 20 ms 帧推进一次</div>
+        <pre class="mermaid">
+flowchart TB
+    START(("开始听")) --> Idle["空闲"]
+    Idle -->|"语音帧 · 拼接 pre_roll 200 ms"| Speaking["说话中<br/>speech_started"]
+    Speaking -->|"非语音帧 silence_ms += 20<br/>达到 max(100, silence-ms − 200)<br/>且 speech_ms ≥ 300 · 仅发起一次"| SpecAsr["投机 ASR 已启动"]
+    SpecAsr -->|"ASR 完成且仍在静音"| SpecLlm["投机 LLM 已启动"]
+    SpecAsr -.->|"再次语音帧 · cancel_speculation()"| Speaking
+    SpecLlm -.->|"再次语音帧 · cancel_speculation()"| Speaking
+    Speaking -->|"silence_ms ≥ silence-ms<br/>或达 15 s 上限 · speech_ms ≥ 300"| Turn["执行 _turn()"]
+    SpecAsr -->|"silence_ms ≥ silence-ms"| Turn
+    SpecLlm -->|"silence_ms ≥ silence-ms"| Turn
+    Speaking -->|"silence_ms ≥ silence-ms<br/>且 speech_ms &lt; 300 · 丢弃"| Idle
+    Turn -->|"播报完成 · 等 100 ms 后 reset_vad()"| Idle
+
+    classDef st fill:#12203a,stroke:#3dd6f5,color:#e8eefb
+    classDef spec fill:#1c1a2b,stroke:#ffb454,color:#ffe7c4
+    classDef act fill:#0d2420,stroke:#2ee6a6,color:#d8fbef
+    class Idle,Speaking st
+    class SpecAsr,SpecLlm spec
+    class Turn act
+        </pre>
+      </div>
+      <ul class="doc">
+        <li><b>投机命中</b>：静音结束后 <code>_turn()</code> 直接 <code>await</code> 已完成的 ASR 任务；若 ASR 文本与投机 LLM 的 <code>user_text</code> 一致，直接消费投机 LLM 的流；不一致则取消重发。</li>
+        <li><b>投机取消</b>：一旦再次检测到语音帧，<code>cancel_speculation()</code> 取消 ASR/LLM 任务并继续累积音频，不会产生重复问题。</li>
+        <li><b>识别后端</b>：<code>--asr auto</code> 找到 SenseVoice 模型时用本地，否则用当前服务商云端 ASR；本地识别结果不含任何字母数字时视为空；非中文且字母数 1–4 时用惰性创建的 <code>language="en"</code> 识别器重试一次。</li>
+        <li><b>半双工门控</b>：<code>generating</code> 为真或处于 <code>ignore_until</code>（每轮结束后 100 ms）时直接丢弃 <code>CAPTURE</code>；每轮结束 <code>reset_vad()</code> 清空缓冲与投机任务。</li>
+      </ul>
+
+      <h3 id="host-tse">6.5 对话、分句与 TTS</h3>
+      <h4>历史与提示词</h4>
+      <ul class="doc">
+        <li>上下文为 <code>[system] + 最近 12 条消息</code>（用户 + 助手各算一条），每轮回复结束后重建列表截断。</li>
+        <li>提示词分两套：来电版 <code>INSTRUCTIONS</code>（自我介绍并询问来意）与外呼版 <code>build_outbound_instructions(purpose)</code>（围绕 <code>--purpose</code> 推进，不编造对方背景；默认目的「确认通话清晰，并询问对方有什么需要帮助」）；两套都要求对方明确表达结束通话时才调用 <code>hangup_call</code>。</li>
+        <li>开场白固定为文本（来电「您好，我是 AI 电话助手，请问有什么可以帮您？」，外呼「您好，我是 AI 电话助手，请问能听到我说话吗？」），不经过 LLM，直接 TTS。</li>
+      </ul>
+
+      <h4>LLM 请求</h4>
+      <ul class="doc">
+        <li>统一 <code>stream=True</code>、<code>max_tokens=300</code>、<code>temperature=0.7</code>、携带 <code>hangup_call</code> 工具定义且 <code>tool_choice="auto"</code>。</li>
+        <li>MiniMax 默认 <code>DeepSeek-Flash</code>：关闭思考 <code>thinking: {type: disabled}</code>；其他模型用 <code>reasoning_effort: low</code>。</li>
+        <li>百炼默认 <code>qwen-flash</code>：<code>enable_thinking: false</code>，走 OpenAI 兼容端点 <code>compatible-mode/v1/chat/completions</code>。</li>
+        <li>SSE 解析：逐行读取 <code>data:</code>，忽略空行与 <code>[DONE]</code>，产出 <code>("content", delta)</code> 或 <code>("tool", name)</code>；HTTP 非 200 或响应中带 <code>base_resp.status_code ≠ 0</code> / <code>error</code> 时抛异常。</li>
+      </ul>
+
+      <h4>分句规则（Clause splitting，原型与 Pipecat 的 <code>ClauseAggregator</code> 采用同一套规则）</h4>
+      <ul class="doc">
+        <li>每次从待处理文本开头去掉 <code>，,、：:。！？!?；;</code> 与空白、换行等前导标点；</li>
+        <li>遇到句末标点 <code>。！？!?；;\n</code> 立即切到该字符之后送出；</li>
+        <li>否则仅当剩余长度 ≥ 8 时，遇到 <code>，,、：:</code> 且其序号 + 1 ≥ 7 才切分——避免把「好的，」「谢谢，」这类 2 字碎片单独送 TTS（实测会造成拼接停顿与齿音杂音）；</li>
+        <li>仍无切点时，若剩余长度 ≥ 32，回退到最后一个逗号类标点切分，或整段 32 字送出；</li>
+        <li>流结束时 <code>force=True</code> 把剩余文本全部送出。</li>
+      </ul>
+
+      <h4>两套 TTS 会话协议</h4>
+      <div class="cards-2">
+        <div class="card">
+          <h4>MiniMax <code>TtsSession</code></h4>
+          <p>连接 <code>wss://api.minimax.cn/ws/v1/t2a_v2</code>（Bearer Key）→ 等 <code>connected_success</code> → 发 <code>task_start</code>（<code>voice_setting</code>，<code>audio_setting</code>: sample_rate=通话采样率、bitrate 128000、format pcm、channel 1）→ 等 <code>task_started</code>。每句发 <code>task_continue {text}</code>；返回消息中 <code>data.audio</code> 为十六进制 PCM，<code>is_final</code> 表示一句完成；<code>task_failed</code> 或非 0 <code>base_resp.status_code</code> 记错误。</p>
+        </div>
+        <div class="card">
+          <h4>百炼 <code>BailianTtsSession</code></h4>
+          <p>连接 <code>wss://dashscope.aliyuncs.com/api-ws/v1/realtime?model=…</code> → 等 <code>session.created</code> → 发 <code>session.update</code>（<code>mode: commit</code>、voice、<code>language_type: Auto</code>、<code>response_format: pcm</code>、sample_rate）→ 等 <code>session.updated</code>。每句发 <code>input_text_buffer.append</code> + <code>input_text_buffer.commit</code>；音频为二进制帧或 <code>response.audio.delta</code> base64；<code>response.done</code> 且非 failed 表示一句完成；关闭时发 <code>session.finish</code>。</p>
+        </div>
+      </div>
+      <ul class="doc">
+        <li><b>连接复用</b>：<code>ensure_tts()</code> 在通话内保持一条会话，只有会话不存在、未就绪或出错时才重建，省去每轮重连与 <code>task_start</code>。</li>
+        <li><b>流式回传</b>：后台读取任务 <code>_read()</code> 把 PCM 直接追加到 <code>call.playback</code>，因此 LLM 还在生成后续句子时，前一句音频已经在发给板端。</li>
+        <li><b>同步点</b>：<code>flush()</code> 等待 <code>finished_chunks ≥ sent_chunks</code>，最长 30 s，期间传播错误；<code>sent_chunks/finished_chunks</code> 以句为单位计数。</li>
+        <li><b>工具调用兜底</b>：若模型只返回了 <code>hangup_call</code> 而没有文本，自动补一句「好的，再见。」再合成。</li>
+      </ul>
+
+      <h3 id="host-play">6.6 播放节拍控制</h3>
+      <p><code>play_model()</code> 每 5 ms 轮询一次，把 <code>playback</code> 队列中的 PCM 切成 20 ms 块（<code>rate // 50 * 2</code> 字节）发送 <code>PLAY</code>。核心变量是虚拟播放时间线 <code>play_deadline</code> 与下次允许发送时间 <code>next_play_time</code>：</p>
+      <pre><code>now  = monotonic()
+deadline = max(play_deadline, now)
+lead     = deadline - now                     <span class="c"># 已提前量（秒），上限 0.25</span>
+<span class="k">if</span> lead &lt; 0.25 <span class="k">and</span> (lead &lt; 0.06 <span class="k">or</span> now &gt;= next_play_time):
+    send(PLAY, next 20 ms chunk)
+    next_play_time = now + (0.015 <span class="k">if</span> rate == 16000 <span class="k">else</span> 0.008)
+    play_deadline += 0.02</code></pre>
+      <ul class="doc">
+        <li><b>初始突发</b>：当已排队音频未超过 60 ms 时连续发送，快速预填充约 60–100 ms，吸收串口传输与调度延迟，避免每段语音开头欠载。</li>
+        <li><b>串口限速</b>：之后每 15 ms（16 kHz）或 8 ms（8 kHz）最多发一块，即 16 kHz 下约 43.1 KB/s，低于 460800 bps 的约 46.1 KB/s 上限，防止 ESP32 UART RX 溢出。</li>
+        <li><b>提前量水位</b>：最多提前 250 ms 排队，超过则等待；板端 16 KB 缓冲（约 0.5 s）提供额外余量。</li>
+        <li><b>延迟打点</b>：首次发出某轮音频时打印 <code>首段语音回传耗时 X ms（ASR完成 …，LLM首字 …，TTS首包 …）</code>，各时间点相对 <code>turn_started</code>（VAD 判定说完时刻），不含前面 500 ms 静音等待。</li>
+        <li><b>挂断时机</b>：<code>_finish_turn()</code> 先等 <code>playback</code> 排空（音频全部发完），若带挂断标记再等 0.8 s 让板端缓冲播完，然后发 <code>HANGUP</code>。</li>
+      </ul>
+
+      <h3 id="host-rt">6.7 OpenAI Realtime 分支</h3>
+      <p>当 provider 为 <code>openai</code> 时（默认模型 <code>gpt-realtime-2.1</code>、音色 <code>marin</code>），<code>serve()</code> 走 <code>RealtimeCall</code>：</p>
+      <ul class="doc">
+        <li><b>会话配置</b>：<code>session.update</code>，输入输出均为 24 kHz PCM；输入 <code>server_vad</code>（<code>interrupt_response: false</code>），输出音色与 <code>instructions</code>，注册 <code>hangup_call</code> 工具；等待 <code>session.updated</code>（15 s 超时）。</li>
+        <li><b>上行</b>：<code>CAPTURE</code> 经 <code>audioop.ratecv</code> 重采样到 24 kHz，base64 后发 <code>input_audio_buffer.append</code>；仅在 <code>!generating &amp;&amp; !playback</code> 时送，即半双工。</li>
+        <li><b>下行</b>：<code>response.output_audio.delta</code> 解码并重采样回 HFP 采样率，追加到 <code>playback</code>，由同样的 <code>play_model()</code> 节拍逻辑发 <code>PLAY</code>。</li>
+        <li><b>开场白</b>：收到 <code>START</code> 后发 <code>response.create</code> 附带开场白指令（来电/外呼两版）。</li>
+        <li><b>挂断</b>：识别 <code>response.output_item.done</code> / <code>function_call_arguments.done</code> 中的 <code>hangup_call</code>，待 <code>!generating &amp;&amp; !playback</code> 后等 0.8 s 发 <code>HANGUP</code>。</li>
+        <li><b>差异</b>：不经过本地 VAD/ASR/TTS/分句，也不支持 <code>--record</code>、<code>--purpose</code>、<code>--asr</code>、<code>--silence-ms</code> 等分段式参数；错误通过 <code>error</code> 事件或 <code>response.done(status=failed)</code> 统一抛出。</li>
+      </ul>
+
+      <h3 id="host-diag">6.8 录音与诊断</h3>
+      <ul class="doc">
+        <li><b>录音</b>（<code>--record DIR</code>，MiniMax/百炼与 Pipecat 均支持）：通话内所有 <code>CAPTURE</code> 追加到 <code>downlink</code>，实际发出的 <code>PLAY</code> 追加到 <code>uplink</code>；收到 <code>STOP</code> 或通话对象停止时写成 <code>call-YYYYmmdd-HHMMSS-down.wav</code> 与 <code>-up.wav</code>，采样率为协商得到的 HFP 采样率。</li>
+        <li><b>诊断模式</b>：<code>diagnostics(link, mode)</code> 与心跳并发运行——<code>--probe</code>（DISABLED）仅观察状态；<code>--echo</code>（HOST_AUDIO）把每个 <code>CAPTURE</code> 原样作为 <code>PLAY</code> 回传；<code>--board-echo</code> 等待 <code>BOARD_AUDIO</code> 与测试结束状态；<code>--board-listen</code> 等待 <code>BOARD_AUDIO</code>→打印「开发板检测到拨出通话的下行音频」。</li>
+        <li><b>配对管理</b>：<code>manage_bonds</code> 每 0.5 s 重发 <code>LIST_BONDS</code>/<code>CLEAR_BONDS</code>，5 s 超时；<code>dump_board_log</code> 每 0.5 s 重发 <code>DUMP_LOG</code> 直到收到 <code>LOG_END</code>，按字节解码输出并提示覆盖字节数。</li>
+        <li><b>终端交互外呼</b>：<code>--auto-answer</code> 且 stdin 为 TTY 时启动 <code>console_dial</code>，输入号码（可带 <code>call </code> 前缀）并回车，待 <code>STATUS&amp;3==3</code> 后发 <code>DIAL</code>。</li>
+      </ul>
+    </section>
+
+    <!-- ============================================================ -->
+    <!-- 7. Pipecat -->
+    <!-- ============================================================ -->
+    <section class="chapter" id="pipecat">
+      <h2><span class="no">07</span>Pipecat 实现与打断</h2>
+      <p><code>host/phone_assistant_pipecat.py</code>（1,017 行）基于 <code>pipecat-ai[silero] &gt;= 1.19</code> 重新实现分段式通话，目标是获得框架化的帧流水线、Silero VAD 与原生打断能力，同时保留原型中调好的串口节拍与 TTS 会话实现（直接 <code>import phone_assistant as core</code>）。</p>
+
+      <h3 id="pc-topo">7.1 流水线拓扑</h3>
+      <div class="mermaid-wrap">
+        <div class="cap">Pipecat Pipeline · 每通电话一个 PipecatCall</div>
+        <pre class="mermaid">
+flowchart TB
+    IN["SerialInputTransport<br/>CAPTURE 帧 → InputAudioRawFrame"] --> STT["STT<br/>SenseVoiceSTTService / RemoteSTTService"]
+    STT -->|TranscriptionFrame| UA["user aggregator<br/>Silero VAD + Turn 策略"]
+    UA --> LLM["LLM<br/>OpenAILLMService / QwenLLMService"]
+    LLM --> TTS["SerialTTSService<br/>ClauseAggregator + core.TtsSession / BailianTtsSession"]
+    TTS -->|TTSAudioRawFrame| OUT["SerialOutputTransport<br/>节拍限速 PLAY · 录音 · 延迟打点"]
+    OUT --> CSP["CallStateProcessor<br/>bot_speaking / busy / turn 计时"]
+    CSP --> AA["assistant aggregator<br/>维护 LLMContext 上下文"]
+    LLM -.->|"hangup_call 工具"| HG["_hangup_flow()<br/>等道别播完 → 0.8 s → HANGUP"]
+    UA -.->|InterruptionFrame| OUT
+    UA -.->|InterruptionFrame| TTS
+    CSP -.->|"worker observers 观测帧流"| OBS["TimingObserver<br/>「对方 / 助手」文本与首字时间戳"]
+
+    classDef pipe fill:#12203a,stroke:#3dd6f5,color:#e8eefb
+    classDef side fill:#1c1a2b,stroke:#ffb454,color:#ffe7c4
+    class IN,STT,UA,LLM,TTS,OUT,CSP,AA pipe
+    class HG,OBS side
+        </pre>
+      </div>
+      <ul class="doc">
+        <li><b>每通电话一个 <code>PipecatCall</code></b>：收到 <code>START</code> 时以协商采样率创建，<code>stop()</code> 时发送 <code>EndFrame</code> 并等待 <code>WorkerRunner</code> 退出（最长 5 s，否则 <code>runner.cancel()</code>）。</li>
+        <li><b>运行器</b>：<code>PipelineWorker</code>（<code>enable_metrics=False</code>、<code>idle_timeout_secs=None</code>、<code>enable_rtvi=False</code>）挂在 <code>WorkerRunner(handle_sigint=False)</code> 上，另挂 <code>TimingObserver</code> 观测帧流；等待 <code>on_pipeline_started</code> 事件（15 s 超时）。</li>
+        <li><b>传输参数</b>：<code>TransportParams</code> 输入/输出采样率均为 HFP 采样率，<code>audio_out_10ms_chunks=2</code>（输出按 20 ms 一帧），<code>audio_out_end_silence_secs=0</code>（不追加尾部静音）。</li>
+        <li><b>外呼/来电指令</b>：<code>outbound</code> 由 <code>link.direction</code> 决定，选用 <code>build_outbound_instructions</code> 与 <code>OUTBOUND_GREETING</code>；否则 <code>INSTRUCTIONS</code> 与 <code>GREETING</code>。</li>
+        <li><b>LLM 服务</b>：MiniMax 使用 <code>OpenAILLMService</code>（<code>base_url=MINIMAX_BASE</code>，<code>extra_body</code> 关闭思考）；百炼使用 <code>QwenLLMService</code>（<code>base_url=BAILIAN_BASE</code>，<code>enable_thinking: false</code>）；均 <code>temperature=0.7, max_tokens=300</code>；<code>hangup_call</code> 通过 <code>FunctionSchema</code> 注册，<code>LLMContext(tools=…, tool_choice="auto")</code>。</li>
+        <li><b>开场白</b>：启动完成后向 worker 队列推入 <code>TTSSpeakFrame(text=greeting)</code>，沿 TTS → 输出链路播报。</li>
+      </ul>
+
+      <h3 id="pc-transport">7.2 自定义串口 Transport</h3>
+      <p><code>SerialTransport(BaseTransport)</code> 由 <code>SerialInputTransport(BaseInputTransport)</code> 与 <code>SerialOutputTransport(BaseOutputTransport)</code> 组成：</p>
+      <ul class="doc">
+        <li><b>输入</b>：<code>serve()</code> 收到 <code>CAPTURE</code> 调用 <code>call.feed(payload)</code>，包装为 <code>InputAudioRawFrame(audio, sample_rate, num_channels=1)</code> 后 <code>push_audio_frame()</code> 推入流水线；非打断模式下若 <code>state.busy || state.bot_speaking || now &lt; ignore_until</code> 则直接丢弃，保持与原型一致的半双工。</li>
+        <li><b>输出</b>：<code>write_frame()</code> 收到 <code>OutputAudioRawFrame</code> 调用 <code>_write_audio()</code>，节拍算法与原型一致（提前量上限 250 ms、初始突发 60 ms、之后 15 ms / 8 ms 限速），<code>play_deadline += len(pcm) / (rate * 2)</code> 按实际音频时长推进时间线；发送的同时写入 <code>uplink</code> 录音缓冲。</li>
+        <li><b>延迟打点</b>：首次发送一轮音频时打印「首段语音回传耗时 …（LLM首字 …，TTS首包 …）」。</li>
+      </ul>
+
+      <h3 id="pc-svc">7.3 服务封装</h3>
+      <h4><code>SerialTTSService(TTSService)</code></h4>
+      <ul class="doc">
+        <li>开启 <code>push_start_frame / push_stop_frames</code>，<code>sample_rate=rate</code>，<code>TextAggregationMode.SENTENCE</code>，并用自己的 <code>ClauseAggregator</code> 替换默认文本聚合器（<code>aggregate</code> 增量产出完整分句；<code>flush</code> 合并并一次性吐出剩余；<code>handle_interruption/reset</code> 清空待处理文本）。</li>
+        <li><code>run_tts(text, context_id)</code>：确保会话打开 → <code>session.send_text(text)</code> → 记录目标 <code>sent_chunks</code> → 循环从 <code>_TtsSink.queue</code> 取出 PCM 产出 <code>TTSAudioRawFrame</code>，队列空时以 50 ms 为步长等待 <code>session.done</code> 直到 <code>finished_chunks ≥ target</code>；出错产出 <code>ErrorFrame</code>。</li>
+        <li><code>_TtsSink</code> 适配旧会话类对 <code>call.playback.extend(pcm)</code>、<code>turn_started</code>、<code>tts_first_at</code> 的接口期望，把 PCM 投进本地 <code>asyncio.Queue</code>。</li>
+        <li>会话按 provider 选择 <code>core.TtsSession</code>（MiniMax）或 <code>core.BailianTtsSession</code>（百炼）；被打断或清理时关闭并排空队列，下次需要时重新打开（因为打断时旧会话中仍有在途合成）。</li>
+      </ul>
+      <h4>分段式 STT 服务</h4>
+      <ul class="doc">
+        <li><code>SenseVoiceSTTService(SegmentedSTTService)</code>：<code>wants_wav_segments=False</code>、<code>segment_sample_rate=16000</code>，调用 <code>LocalSenseVoiceAsr.transcribe(audio, 16000)</code>，产出 <code>TranscriptionFrame</code>；配置 <code>trailing_silence_secs=0.2, ttfs_p99_latency=0.3</code>。</li>
+        <li><code>RemoteSTTService</code>：<code>wants_wav_segments=True</code>，直接向 MiniMax <code>/speech_to_text</code> 或百炼 <code>chat/completions</code>（<code>input_audio</code> data URL）上传完整 WAV，<code>ttfs_p99_latency=0.5</code>。</li>
+      </ul>
+      <h4>VAD 与轮次策略</h4>
+      <ul class="doc">
+        <li><code>SileroVADAnalyzer(VADParams(stop_secs=0.2))</code> 负责语音起止检测；</li>
+        <li><code>VADUserTurnStartStrategy(enable_interruptions=args.barge_in)</code>：每个用户话轮开始都会发出 <code>InterruptionFrame</code>（即使机器人没在说话）；是否真正打断由开关控制；</li>
+        <li><code>SpeechTimeoutUserTurnStopStrategy(user_speech_timeout = max(0.05, silence_ms/1000 - 0.2))</code>：与 0.2 s 的 VAD 停止时间叠加后，总静音等待等于 <code>--silence-ms</code>（默认 500 ms）；</li>
+        <li><code>audio_idle_timeout=0.0</code>：半双工模式下不向聚合器送音频时，避免 VAD 因「没有帧」而强制结束语音。</li>
+      </ul>
+
+      <h3 id="pc-barge">7.4 打断（Barge-in）</h3>
+      <p>Pipecat 版默认 <code>--barge-in</code> 开启。打断链路依赖本期固件新增的 <code>FLUSH</code> 帧（旧固件会忽略该帧，无法清空板端缓冲，只能等待已发送音频自然播完）。</p>
+      <ol class="doc">
+        <li><b>触发</b>：对方在 AI 播报期间开口，Silero VAD 判定用户开始说话 → 聚合器发出下游 <code>InterruptionFrame</code>。</li>
+        <li><b>输出传输层</b> <code>SerialOutputTransport.process_frame</code>：收到下游 <code>InterruptionFrame</code> 时 <code>_generation += 1</code>、<code>_play_deadline = 0</code>、<code>_next_play_time = 0</code>；仅当 <code>state.bot_speaking</code> 为真时发送 <code>FLUSH</code> 并打印「打断：已清空板端播放缓冲」——避免在每个用户话轮开始时对静默的板端做无意义清空。</li>
+        <li><b>在途音频作废</b>：<code>_write_audio()</code> 在进入前记录 <code>generation</code>，在节拍等待前后都检查是否变化，变化则直接返回，不把旧回复的剩余块发出去。</li>
+        <li><b>TTS 层</b>：<code>on_audio_context_interrupted</code> 关闭当前 TTS 会话（排空 <code>_TtsSink</code> 队列），中止仍在合成的旧回复；后续新话轮 <code>_ensure_session()</code> 重新建连。</li>
+        <li><b>板端</b>：<code>FLUSH</code> → <code>xStreamBufferReset(playback_pcm)</code>，回拨 <code>last_play_ms</code> 后公告 <code>FLUSH_OK</code>。被截断瞬间的静默不计入欠载统计。</li>
+        <li><b>新话轮</b>：VAD 继续收集对方语音，按正常的静音阈值结束并进入 STT → LLM → TTS。</li>
+      </ol>
+      <div class="callout ok"><span class="t">真机验证（2026-12-30，<code>--call 15905694183 --provider bailian</code>）</span>开场白播报中对方说「喂」→ 日志「打断：已清空板端播放缓冲」+ <code>[板端] FLUSH_OK</code>，开场白被截断，重新识别并回复，首段语音回传 696 ms；后续「可以听到。」回复 471 ms，两次「讲个故事」回复 458/542 ms；道别播报中再次打断 → <code>FLUSH_OK</code>，首段语音回传 9 ms。通话结束 <code>STAT underrun=10/2160 playdrop=0 rxdrop=0 resync=2</code>（约 67 ms 空心帧来自打断/清空切换瞬间）。</div>
+
+      <h3 id="pc-hangup">7.5 挂断流程</h3>
+      <p>LLM 调用 <code>hangup_call</code> 时，Pipecat 执行 <code>_handle_hangup(params)</code>：若旧任务已结束则创建 <code>_hangup_flow()</code> 任务并立即 <code>params.result_callback(None)</code> 返回，不阻塞流水线继续合成道别语。</p>
+      <pre><code>requested = now；deadline = now + 20 s；spoke = state.bot_speaking
+循环（每 50 ms）：
+  <span class="k">if</span> state.bot_speaking: spoke = true
+  <span class="k">if</span> spoke <span class="k">and not</span> state.bot_speaking: break        <span class="c"># 道别语已播放完毕</span>
+  <span class="k">if not</span> spoke <span class="k">and</span> now - requested &gt; 3 s: break      <span class="c"># 模型未再说话，宽限 3 s 后直接挂断</span>
+sleep 0.8 s                                            <span class="c"># 让板端播放缓冲播完</span>
+<span class="k">if not</span> stopped: link.send(HANGUP)；log("已请求挂断电话")</code></pre>
+      <p><code>state.bot_speaking</code> 由 <code>CallStateProcessor</code> 监听 <code>BotStartedSpeakingFrame</code> / <code>BotStoppedSpeakingFrame</code> 更新；同一处理器还用 <code>UserStoppedSpeakingFrame</code> 重置 <code>turn_started / llm_first_at / tts_first_at / first_audio_logged</code>，用 <code>LLMFullResponseEndFrame</code> 在机器人静默时清 <code>busy</code>。</p>
+
+      <h3 id="pc-sim">7.6 FakeLink 仿真</h3>
+      <p><code>host/pipecat_sim.py</code>（183 行）在没有开发板时完整驱动 Pipecat 服务循环：</p>
+      <ul class="doc">
+        <li><code>FakeLink</code> 实现与 <code>PhoneLink</code> 相同的接口（<code>send / heartbeat / frames</code>）：<code>frames()</code> 先产出 <code>START(16000)</code>，按 20 ms 实时节奏产出静音等待开场白播完（最多 9 s，检测到 <code>PLAY</code> 后 0.6 s 无新数据即认为播完），再逐条播放传入的 16 kHz 单声道 WAV 话轮，之后持续送静音并等待回复（12 s）；收到 <code>HANGUP</code> 时置事件并再送 20 帧静音后产出 <code>STOP</code>。</li>
+        <li><code>PLAY</code> 帧累计到 <code>link.play</code>，结束后写出 <code>uplink_played.wav</code>；<code>--out</code> 可指定目录，<code>--record</code> 通过正常路径保存上下行录音。</li>
+        <li>使用真实云端 LLM/TTS（与本地 ASR），用于快速回归多轮对话、工具挂断、延迟与打断；但固定音量的 <code>say</code> 合成 WAV 句内停顿可能被 VAD 切句，属于测试素材问题，仅作回归用途。</li>
+      </ul>
+    </section>
+
+    <!-- ============================================================ -->
+    <!-- 8. 延迟 -->
+    <!-- ============================================================ -->
+    <section class="chapter" id="latency">
+      <h2><span class="no">08</span>延迟模型与优化</h2>
+      <h3>端到端延迟构成</h3>
+      <div class="mermaid-wrap">
+        <div class="cap">端到端延迟构成 · 体感响应 = ① + ②~⑤</div>
+        <pre class="mermaid">
+flowchart TB
+  subgraph WAIT["① 静音等待 · 500 ms（--silence-ms，不计入日志打点）"]
+    direction LR
+    W0["对方说完最后一个字"] --> W1["VAD 静音等待 500 ms"]
+    W1 -.->|"约 300 ms 起并行"| SPEC["投机 ASR → 投机 LLM<br/>命中则复用 · 继续说话则取消"]
+  end
+
+  subgraph MEASURE["日志「首段语音回传耗时」= ② ~ ⑤（相对 turn_started）"]
+    direction LR
+    A["② ASR 完成<br/>通常 ≈ 0 ms"] --> B["③ LLM 首字<br/>约 0.20–0.65 s<br/>偶发波动 ~2 s"]
+    B --> C["④ TTS 首包<br/>首字后约 0.15–0.40 s"]
+    C --> D["⑤ 首块 PLAY 发出"]
+    D --> E["串口传输 ≈ 0.7 ms / 640 B 帧<br/>板端预填充 ≈ 100 ms"]
+  end
+
+  WAIT --> MEASURE
+  SPEC -.-> A
+  SPEC -.-> B
+
+  classDef wait fill:#1c1a2b,stroke:#ffb454,color:#ffe7c4
+  classDef measure fill:#0e1d2e,stroke:#3dd6f5,color:#dff5fd
+  class W0,W1,SPEC wait
+  class A,B,C,D,E measure
+  style WAIT fill:#191624,stroke:#7a5a2e,color:#ffd9a0
+  style MEASURE fill:#0b1424,stroke:#2a4a6a,color:#9fd8e8
+        </pre>
+      </div>
+      <p>日志中的「首段语音回传耗时」各分段时间戳都相对于 <code>turn_started</code>（VAD 判定说完的时刻），因此<b>不包含 500 ms 静音等待</b>；体感响应需再加上静音等待。</p>
+
+      <h3>已实施的优化</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>优化</th><th>实现位置</th><th>效果</th></tr></thead>
+          <tbody>
+            <tr><td><b>静音阈值 800 → 500 ms</b></td><td><code>--silence-ms</code></td><td>减少等待对方说完的时间</td></tr>
+            <tr><td><b>ASR 前裁剪尾部静音</b></td><td><code>_utterance_pcm()</code></td><td>只保留 200 ms 尾部静音，缩短上传/推理音频</td></tr>
+            <tr><td><b>ASR 提前启动（投机）</b></td><td><code>_feed()</code>：<code>silence_ms ≥ max(100, silence-ms − 200)</code></td><td>与剩余静音等待重叠；本地 ASR 通常在 VAD 结束前完成，「ASR完成 0 ms」</td></tr>
+            <tr><td><b>LLM 提前请求（投机）</b></td><td><code>SpeculativeLlm</code>：ASR 完成且仍在静音即发起</td><td>LLM 首字与剩余静音等待重叠；文本不一致或继续说话则取消</td></tr>
+            <tr><td><b>LLM 连接预热</b></td><td><code>prewarm()</code>：<code>GET /models</code></td><td>通话建立时预先完成 TLS 握手，省去首轮数百毫秒</td></tr>
+            <tr><td><b>TTS WebSocket 复用</b></td><td><code>ensure_tts()</code></td><td>整通电话一条连接，省去每轮重连与 <code>task_start</code></td></tr>
+            <tr><td><b>自然分句尽早合成</b></td><td><code>respond().flush_text</code> / <code>ClauseAggregator</code></td><td>LLM 续写与 TTS 合成并行；逗号分句 ≥ 7 字避免短碎片拼接杂音</td></tr>
+            <tr><td><b>恢复监听等待 250 → 100 ms</b></td><td><code>ignore_until = now + 0.1</code></td><td>播报结束后更快重新开始听</td></tr>
+            <tr><td><b>本地 SenseVoice ASR</b></td><td><code>LocalSenseVoiceAsr</code></td><td>单句 20–120 ms，替代 0.4–1.5 s 的文件式云端 ASR</td></tr>
+            <tr><td><b>分阶段耗时打点</b></td><td><code>play_model()</code> / <code>SerialOutputTransport</code></td><td>定位剩余瓶颈：LLM 首字与 TTS 首包</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>优化过程中的实测数据（外呼 <code>--purpose "确认对方明天下午三点是否有空参加线上会议"</code>）</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>阶段</th><th>首段语音回传耗时（ms）</th><th>说明</th></tr></thead>
+          <tbody>
+            <tr><td>早期版本（MiniMax 云端 ASR）</td><td>1484 / 1478 / 1414 / 2191</td><td>基线</td></tr>
+            <tr><td>+ 提前 ASR 与首句尽早合成</td><td>943 / 1862</td><td>波动来自文件式 ASR（0.4–1.5 s）</td></tr>
+            <tr><td>+ 本地 SenseVoice ASR</td><td>686 / 810 / 829 / 982</td><td>含 500 ms 静音等待体感约 1.2–1.5 s；板端 STAT 全 0</td></tr>
+            <tr><td>+ LLM 预热与提前请求</td><td>652 / 760 / 787</td><td>LLM 首字 461–618 ms，TTS 首包晚约 160–190 ms；体感约 1.15–1.3 s</td></tr>
+            <tr><td>+ 自然分句（避免 2 字碎片）</td><td>773 / 885</td><td>LLM 首字 504 / 478 ms，TTS 首包 770 / 885 ms；音质明显改善，STAT 全 0</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Pipecat 版（无投机 ASR/LLM，依赖每秒级更低的链路延迟）2026-12-30 真机实测（百炼）：502 ms（LLM 273 / TTS 475）、474 ms（208 / 459）、468 ms（217 / 424）；仿真：MiniMax 约 1.0–1.3 s，百炼约 460 ms（LLM 255 / TTS 174）。</p>
+
+      <h3>后续优化方向</h3>
+      <ul class="doc">
+        <li>进一步压缩 LLM 首字：更快模型、更短 system prompt/历史，或把投机 ASR 起点从 300 ms 再前移。</li>
+        <li>更快的端点检测：结合能量与 VAD 自适应调整静音阈值，或适当调小 <code>--silence-ms</code>。</li>
+        <li>把投机 ASR/LLM 思路引入 Pipecat 流水线（或在 Pipecat 中改用流式 STT 插件）。</li>
+      </ul>
+    </section>
+
+    <!-- ============================================================ -->
+    <!-- 9. 音频质量 -->
+    <!-- ============================================================ -->
+    <section class="chapter" id="quality">
+      <h2><span class="no">09</span>音频链路质量：杂音根因与修复</h2>
+      <p>早期真实通话中出现两类杂音：持续「呼呼」声与偶发「呲呲」声。两者都不是 TTS 内容问题（录音波形连续），而是<b>板端播放欠载</b>与<b>串口突发写入丢帧</b>。</p>
+
+      <h3>带宽与缓冲账本（16 kHz / 16-bit 单声道）</h3>
+      <div class="stats">
+        <div><b>32,000 B/s</b><span>PCM 实时码率（16000 × 2）</span></div>
+        <div><b>46,080 B/s</b><span>UART 460800 bps · 8N1 有效负载上限</span></div>
+        <div><b>647 B</b><span>一个 20 ms 音频帧含 7 B 帧头</span></div>
+        <div><b>43,100 B/s</b><span>每 15 ms 发一帧的实际码率（低于上限）</span></div>
+      </div>
+      <ul class="doc">
+        <li><b>板端播放缓冲 16 KB</b> ≈ 0.5 s 音频；<b>UART RX 缓冲 8 KB</b>。</li>
+        <li>若主机以约 2 倍实时速度突发（约 61 KB/s，例如连续发送填满预缓冲），超过 46 KB/s 串口容量，ESP32 UART RX 缓冲会被写满并产生帧丢失/错位。</li>
+        <li>若主机实际发送速率略低于实时消耗（例如按 20 ms 计时但循环调度有开销），板端播放缓冲周期性见底，<code>transmit_pcm()</code> 补零形成周期性的「呼呼」底噪。</li>
+      </ul>
+
+      <h3>排查与修复时间线</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>现象</th><th>根因</th><th>修复</th></tr></thead>
+          <tbody>
+            <tr><td>持续「呼呼」声</td><td>Mac 每 20 ms 发一块，实际速率略低于板端实时消耗；播放缓冲见底补零导致周期性欠载</td><td>播放缓冲 8 KB → <b>16 KB</b>；主机提前约 100–250 ms 预填充，5 ms 调度</td></tr>
+            <tr><td>偶发「呲呲」声</td><td>每段语音开头以约 2 倍实时速度突发写入 <code>PLAY</code>（约 61 KB/s），超过串口 46 KB/s 上限，UART RX 溢出丢帧</td><td>开头快速预填充约 100 ms（≤60 ms 提前量突发），其后限速：16 kHz 每 15 ms 一帧、8 kHz 每 8 ms 一帧；UART 收发缓冲 4 KB → <b>8 KB</b>；新增 <code>STAT</code> 统计定位</td></tr>
+            <tr><td>提速后「呲呲」再次明显</td><td>首句拆分过短（约 2 个字），TTS 频繁在短碎片处拼接，分段停顿/齿音更明显</td><td>改为自然分句：逗号分句至少约 7 字、去掉开头标点，句尾标点即时合成</td></tr>
+            <tr><td>每段开头仍有约 7.5 ms 欠载</td><td>开头只发一个 20 ms 块，下一块要等 15 ms + 串口传输</td><td>开头先快速预填充约 100 ms，再平滑限速发送</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>STAT 四项指标与验收标准</h3>
+      <pre><code>[板端] STAT <span class="g">underrun=0/0 playdrop=0 rxdrop=0 resync=0</span>
+<span class="c">                      ▲ 稳定通话的标准结果</span></code></pre>
+      <ul class="doc">
+        <li><code>underrun</code> 仅统计距上次 <code>PLAY</code> 不足 100 ms 的缺口；静默期与 <code>FLUSH</code> 后的静音不计入。打断场景下切换瞬间会有少量欠载（真机打断测试 10 次 / 2160 字节 ≈ 67 ms）。</li>
+        <li>最终外呼复测（<code>--call 13120657805</code>）：通话正常，首段回传 1289 ms / 1216 ms，STAT 四项全 0；用户反馈「呼呼」声消失，「呲呲」基本消失。</li>
+        <li>录音分析显示剩余个别「呲」对应位置的上行 TTS 波形连续无断点，判断为「下 / 三 / 方」齿音经 mSBC 与安卓通话链路后的残留，保持观察。</li>
+      </ul>
+    </section>
+
+    <!-- ============================================================ -->
+    <!-- 10. 配置 -->
+    <!-- ============================================================ -->
+    <section class="chapter" id="config">
+      <h2><span class="no">10</span>配置参考</h2>
+      <h3>10.1 命令行参数（phone_assistant.py）</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>参数</th><th>默认</th><th>说明</th></tr></thead>
+          <tbody>
+            <tr><td><code>--port</code></td><td>必填</td><td>ESP32 串口，如 <code>/dev/cu.usbserial-130</code></td></tr>
+            <tr><td><code>--probe</code></td><td>—</td><td>只检查配对与 HFP 状态（模式 DISABLED），不接听</td></tr>
+            <tr><td><code>--echo</code></td><td>—</td><td>自动接听并在主机本地回传通话音频（HOST_AUDIO）</td></tr>
+            <tr><td><code>--board-echo</code></td><td>—</td><td>自动接听一次，在 ESP32 板上回声（90 s 窗口）</td></tr>
+            <tr><td><code>--board-listen</code></td><td>—</td><td>手动拨出通话时检测板端下行音频（90 s 窗口）</td></tr>
+            <tr><td><code>--auto-answer</code></td><td>—</td><td>来电自动接听并由 AI 对话</td></tr>
+            <tr><td><code>--call NUMBER</code></td><td>—</td><td>外呼并与 AI 对话；可与 <code>--auto-answer</code> 同时使用（先外呼一次后继续接听）；不能与诊断模式同用</td></tr>
+            <tr><td><code>--purpose TEXT</code></td><td>确认通话清晰…</td><td>外呼目的，写入外呼提示词</td></tr>
+            <tr><td><code>--provider</code></td><td>自动</td><td><code>openai</code> / <code>minimax</code> / <code>bailian</code>；自动优先级 <code>OPENAI_API_KEY</code> → <code>MINIMAX_API_KEY</code> → <code>DASHSCOPE_API_KEY</code>（Pipecat 版不支持 openai）</td></tr>
+            <tr><td><code>--model</code></td><td>见 10.3</td><td>LLM / Realtime 模型</td></tr>
+            <tr><td><code>--voice</code></td><td>见 10.3</td><td>TTS 音色</td></tr>
+            <tr><td><code>--tts-model</code></td><td>见 10.3</td><td>TTS 模型</td></tr>
+            <tr><td><code>--asr-model</code></td><td>见 10.3</td><td>云端 ASR 模型</td></tr>
+            <tr><td><code>--asr</code></td><td><code>auto</code></td><td><code>auto</code>（有本地模型优先本地）/ <code>local</code> / <code>minimax</code> / <code>bailian</code>；不能跨服务商指定</td></tr>
+            <tr><td><code>--sensevoice-model</code> / <code>--sensevoice-tokens</code></td><td>自动查找</td><td>SenseVoice ONNX 模型与 tokens 路径</td></tr>
+            <tr><td><code>--silence-ms MS</code></td><td>500</td><td>判定一轮结束的静音时长</td></tr>
+            <tr><td><code>--record DIR</code></td><td>—</td><td>保存上下行 WAV 录音（分段式与 Pipecat 版）</td></tr>
+            <tr><td><code>--bonds</code> / <code>--clear-bonds</code></td><td>—</td><td>查看 / 清除板端蓝牙配对</td></tr>
+            <tr><td><code>--dump-log</code></td><td>—</td><td>读取板端 RAM 环形日志（可随时单独执行）</td></tr>
+            <tr><td><code>--barge-in</code> / <code>--no-barge-in</code></td><td>开启</td><td><b>仅 Pipecat 版</b>：允许对方打断 AI 播报</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>10.2 环境变量</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>环境变量</th><th>作用</th></tr></thead>
+          <tbody>
+            <tr><td><code>OPENAI_API_KEY</code></td><td>OpenAI Realtime Key（可选，原型版）</td></tr>
+            <tr><td><code>MINIMAX_API_KEY</code></td><td>MiniMax 订阅 Key（<code>sk-cp-</code> 开头）</td></tr>
+            <tr><td><code>DASHSCOPE_API_KEY</code></td><td>阿里云百炼 API Key</td></tr>
+            <tr><td><code>OPENAI_REALTIME_MODEL</code></td><td>默认 <code>gpt-realtime-2.1</code></td></tr>
+            <tr><td><code>MINIMAX_MODEL</code></td><td>默认 <code>DeepSeek-Flash</code>；可覆盖为 <code>MiniMax-M3.1-Flash</code> / <code>MiniMax-M4</code> 等</td></tr>
+            <tr><td><code>MINIMAX_VOICE</code></td><td>默认 <code>Chinese (Mandarin)_Wise_Women</code>（阅历姐姐）</td></tr>
+            <tr><td><code>BAILIAN_MODEL</code></td><td>默认 <code>qwen-flash</code>；可覆盖为 <code>qwen-plus</code> 等支持工具调用的模型</td></tr>
+            <tr><td><code>BAILIAN_VOICE</code></td><td>默认 <code>Katerina</code>（卡捷琳娜）</td></tr>
+            <tr><td><code>BAILIAN_TTS_MODEL</code></td><td>默认 <code>qwen3-tts-flash-realtime</code></td></tr>
+            <tr><td><code>BAILIAN_ASR_MODEL</code></td><td>默认 <code>qwen3-asr-flash</code></td></tr>
+            <tr><td><code>SENSEVOICE_MODEL</code> / <code>SENSEVOICE_TOKENS</code></td><td>SenseVoice 模型 / tokens 路径；默认查找 <code>~/.cache/sensevoice/model.int8.onnx</code>（或 <code>model.onnx</code>）、<code>~/.cache/sensevoice/tokens.txt</code>，以及项目内 <code>models/sensevoice/</code></td></tr>
+            <tr><td><code>PIPECAT_LOG_LEVEL</code></td><td>Pipecat 日志级别，默认 <code>WARNING</code>（输出到 stderr）</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>10.3 服务商默认值矩阵</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>项</th><th>MiniMax M Plan</th><th>阿里云百炼</th><th>OpenAI Realtime</th></tr></thead>
+          <tbody>
+            <tr><td><b>端点</b></td><td><code>api.minimax.cn/v1</code><br><code>ws/v1/t2a_v2</code></td><td><code>dashscope.aliyuncs.com/compatible-mode/v1</code><br><code>api-ws/v1/realtime</code></td><td><code>wss://api.openai.com/v1/realtime</code></td></tr>
+            <tr><td><b>LLM / 模型</b></td><td><code>DeepSeek-Flash</code>，关闭思考</td><td><code>qwen-flash</code>，<code>enable_thinking=false</code></td><td><code>gpt-realtime-2.1</code></td></tr>
+            <tr><td><b>ASR（回退）</b></td><td><code>asr-1.0</code>（<code>/speech_to_text</code>，multipart WAV）</td><td><code>qwen3-asr-flash</code>（chat/completions input_audio）</td><td>服务端内置</td></tr>
+            <tr><td><b>TTS</b></td><td><code>speech-2.8-turbo</code>，PCM 流式，hex 编码</td><td><code>qwen3-tts-flash-realtime</code>，PCM 流式，base64</td><td>服务端内置，输出音频 PCM 24 kHz</td></tr>
+            <tr><td><b>音色</b></td><td><code>Chinese (Mandarin)_Wise_Women</code></td><td><code>Katerina</code></td><td><code>marin</code></td></tr>
+            <tr><td><b>覆盖方式</b></td><td><code>MINIMAX_MODEL</code> / <code>MINIMAX_VOICE</code> / <code>--model</code> / <code>--voice</code></td><td><code>BAILIAN_MODEL</code> / <code>BAILIAN_VOICE</code> / <code>BAILIAN_TTS_MODEL</code> / <code>BAILIAN_ASR_MODEL</code></td><td><code>OPENAI_REALTIME_MODEL</code> / <code>--model</code> / <code>--voice</code></td></tr>
+            <tr><td><b>Pipecat 支持</b></td><td><span class="pill">支持</span></td><td><span class="pill">支持</span></td><td><span class="pill y">不支持</span></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="callout"><span class="t">SenseVoice 模型下载</span>首次使用本地识别需下载 int8 模型（约 <code>huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17</code> 下的 <code>model.int8.onnx</code> 与 <code>tokens.txt</code>）到 <code>~/.cache/sensevoice/</code>。历史上也测试过 whisper.cpp <code>ggml-small</code>，速度快但中文窄带语音错误偏多，最终选用 SenseVoice。</div>
+    </section>
+
+    <!-- ============================================================ -->
+    <!-- 11. 测试 -->
+    <!-- ============================================================ -->
+    <section class="chapter" id="test">
+      <h2><span class="no">11</span>测试与验证记录</h2>
+      <p>以下为仓库 README 中记录的真机与仿真验证结果汇总，便于回归对照。</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>日期</th><th>场景</th><th>结果</th></tr></thead>
+          <tbody>
+            <tr><td class="mono">2026-12-21/22</td><td>串口与 HFP 配对、HCI 音频路径修复</td><td>手机配对 <code>LyraT Phone Assistant</code> 后显示 HFP 已连接，SCO PCM 可经 UART 到 Mac</td></tr>
+            <tr><td class="mono">2026-12-21/22</td><td><code>--board-listen</code> 手动拨打 10010</td><td>输出「开发板检测到拨出通话的下行音频」，下行链路打通</td></tr>
+            <tr><td class="mono">2026-12-21/22</td><td>模拟通话跑通完整链路</td><td>VAD → ASR → LLM → TTS 流式 PCM → PLAY 帧；首字约 0.7–0.8 s</td></tr>
+            <tr><td class="mono">2026-12-21/22</td><td>开发板主动拨号 AI 对话（真实号码）</td><td>开场白回传、多轮问答、对方说「没事了，你挂掉吧」→ 道别 → <code>HANGUP_OK</code> → 正常退出</td></tr>
+            <tr><td class="mono">2026-12-21/22</td><td>来电自动接听 + 主动挂断</td><td>自动接听开场白，多轮问答，<code>hangup_call</code> 道别后板端挂断，程序回到等待状态</td></tr>
+            <tr><td class="mono">2026-12-21/22</td><td>杂音修复外呼复测（13120657805）</td><td>首段 1289 / 1216 ms，<code>STAT underrun=0/0 playdrop=0 rxdrop=0 resync=0</code></td></tr>
+            <tr><td class="mono">2026-12-30</td><td>Pipecat 无开发板仿真（MiniMax）</td><td>多轮对话与 <code>hangup_call</code> 成功，首段约 1.0–1.3 s（LLM 0.6–1.0 s，TTS 0.17–0.26 s 后），录音正常</td></tr>
+            <tr><td class="mono">2026-12-30</td><td>Pipecat 无开发板仿真（百炼）</td><td>首段约 460 ms（LLM 255 ms，TTS 174 ms）</td></tr>
+            <tr><td class="mono">2026-12-30</td><td>Pipecat 真机（15905694183，百炼，<code>--record</code>）</td><td>三轮回复首段 502 / 474 / 468 ms，讲约 30 秒故事，道别后 0.8 s 挂断 <code>HANGUP_OK</code>；<code>STAT … resync=1</code>；录音约 52 s / 42 s</td></tr>
+            <tr><td class="mono">2026-12-30</td><td>Pipecat 真机打断（<code>--barge-in</code>）</td><td>开场白播报中「喂」→ <code>FLUSH_OK</code> 截断并重新回复，首段 696 ms；后续 471 / 458 / 542 ms；道别中再打断 → 首段回传 9 ms；<code>STAT underrun=10/2160 playdrop=0 rxdrop=0 resync=2</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>常用验证命令</h3>
+      <pre><code><span class="c"># 固件</span>
+cd firmware &amp;&amp; idf.py set-target esp32 &amp;&amp; idf.py build
+idf.py -p /dev/cu.usbserial-130 flash
+
+<span class="c"># 主机环境</span>
+python3.12 -m venv .venv &amp;&amp; .venv/bin/python -m pip install -r host/requirements.txt
+python3.12 -m venv .venv-pipecat &amp;&amp; .venv-pipecat/bin/python -m pip install -r host/requirements-pipecat.txt
+
+<span class="c"># Pipecat 真机</span>
+.venv-pipecat/bin/python host/phone_assistant_pipecat.py --port /dev/cu.usbserial-130 \
+  --auto-answer --provider minimax
+
+<span class="c"># 无开发板仿真：准备 16 kHz 单声道 WAV</span>
+say -v Tingting -o turn1.aiff "请问你叫什么名字"
+afconvert -f WAVE -d LEI16@16000 -c 1 turn1.aiff turn1.wav
+.venv-pipecat/bin/python host/pipecat_sim.py turn1.wav --provider minimax
+
+<span class="c"># 板端日志与配对</span>
+.venv/bin/python host/phone_assistant.py --port /dev/cu.usbserial-130 --dump-log
+.venv/bin/python host/phone_assistant.py --port /dev/cu.usbserial-130 --bonds</code></pre>
+    </section>
+
+    <!-- ============================================================ -->
+    <!-- 12. 限制与排障 -->
+    <!-- ============================================================ -->
+    <section class="chapter" id="limits">
+      <h2><span class="no">12</span>已知限制与排障</h2>
+      <h3>已知限制</h3>
+      <ul class="doc">
+        <li><b>半双工原型</b>：<code>phone_assistant.py</code> 在 AI 播报时暂停上传对方音频，不支持打断；Pipecat 版默认开启打断（<code>--no-barge-in</code> 可回退）。</li>
+        <li><b>延迟</b>：分段式流水线延迟高于 OpenAI Realtime，受静音等待（500 ms）、ASR、LLM、TTS 影响；原型的分段延迟主要来自 LLM 首字（0.45–0.65 s，偶发 2 s）与 TTS 首包（0.15–0.4 s）。</li>
+        <li><b>无 DTMF</b>：不支持发送按键音，无法操作需要按键的语音菜单；IVR 语音菜单仅用于链路验证（固定 800/500 ms 静音阈值会切在 IVR 句间停顿）。</li>
+        <li><b>挂断边界</b>：仅在对方明确表示结束通话时挂断；停顿、沉默或仍在提问时不挂断。</li>
+        <li><b>Pipecat 版不支持 OpenAI Realtime</b>，也没有原型的投机 ASR/LLM。</li>
+        <li><b>打断瞬间</b>：清空播放缓冲会造成约数十毫秒的切换静音，计入少量 underrun。</li>
+        <li><b>录音仅限分段式</b>：OpenAI Realtime 分支不保存录音。</li>
+      </ul>
+
+      <h3>故障排查表</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>现象</th><th>原因</th><th>处理</th></tr></thead>
+          <tbody>
+            <tr><td>串口每隔几秒断开并重新枚举</td><td>CP2102N 在 USB 层掉线，线材或 Hub 不稳定</td><td>更换 USB 口/线材，直连 Mac；主机端按序列号自动重连</td></tr>
+            <tr><td>拨出通话刚接通就断开</td><td>历史上 <code>SETUP 3</code> 误清 <code>managed_call</code>，固件主动断开音频</td><td>已修复：按受管外呼区分状态判断</td></tr>
+            <tr><td>AI 说完开场白后不再响应</td><td>TTS 尾包不足 20 ms，播放等待与发送条件互相等待</td><td>已修复：播放任务直接发送剩余尾包，播完恢复监听</td></tr>
+            <tr><td>开发板复位后手机不自动连回 HFP</td><td>手机端未主动重连；板端每 8 s 轮询绑定设备但手机可能不响应</td><td>在手机蓝牙设置里点一下 <code>LyraT Phone Assistant</code>；必要时先 <code>--clear-bonds</code> 重新配对</td></tr>
+            <tr><td>通话中持续「呼呼」声</td><td>主机发送速度略低于实时消耗，板端补零</td><td>已修复（16 KB 播放缓冲 + 提前预填充）；排查 <code>STAT underrun</code></td></tr>
+            <tr><td>通话中偶发「呲呲」声</td><td>预填充突发写入超过串口容量，UART 丢帧</td><td>已修复（开头 100 ms 预填充后限速、8 KB UART 缓冲）；关注 <code>playdrop/rxdrop/resync</code></td></tr>
+            <tr><td>终端一直显示「等待手机连接 LyraT Phone Assistant」</td><td>未配对或手机未开启「通话音频」</td><td>手机蓝牙连接 <code>LyraT Phone Assistant</code> 并打开通话音频；安卓需在设备详情中开启</td></tr>
+            <tr><td>串口无法打开 / 打开即复位</td><td>被 <code>idf.py monitor</code> 或其他进程占用；DTR/RTS 触发复位</td><td>关闭占用进程；<code>PhoneLink</code> 已设置 DTR=1、RTS=0</td></tr>
+            <tr><td>VAD 把一句话切碎</td><td>静音阈值短于句内停顿（如 IVR 菜单）</td><td>调大 <code>--silence-ms</code> 或换真人测试</td></tr>
+            <tr><td>STAT 非 0</td><td><code>underrun/playdrop/rxdrop/resync</code> 非零说明链路仍欠载/丢帧</td><td>优先排查 USB 串口线材、端口与 Mac 负载</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- ============================================================ -->
+    <!-- 13. 源码地图 -->
+    <!-- ============================================================ -->
+    <section class="chapter" id="code-map">
+      <h2><span class="no">13</span>源码地图</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>文件</th><th>行数</th><th>内容</th></tr></thead>
+          <tbody>
+            <tr><td class="mono">firmware/main/phone_assistant.c</td><td>836</td><td>ESP32 固件：蓝牙 HFP、串口帧解析、状态机、音频缓冲、RAM 日志</td></tr>
+            <tr><td class="mono">firmware/main/CMakeLists.txt</td><td>2</td><td>组件依赖：<code>bt esp_driver_uart esp_timer nvs_flash</code></td></tr>
+            <tr><td class="mono">host/phone_assistant.py</td><td>1665</td><td>主机原型：链路层、TTS 会话、SenseVoice、VAD 轮次、Realtime 分支、CLI</td></tr>
+            <tr><td class="mono">host/phone_assistant_pipecat.py</td><td>1017</td><td>Pipecat 版：自定义串口 Transport、TTS/STT 服务封装、打断与挂断</td></tr>
+            <tr><td class="mono">host/pipecat_sim.py</td><td>183</td><td>FakeLink 无开发板仿真</td></tr>
+            <tr><td class="mono">host/requirements.txt</td><td>6</td><td><code>pyserial</code>、<code>websockets</code>、<code>httpx</code>、<code>webrtcvad-wheels</code>、<code>audioop-lts</code>、<code>sherpa-onnx</code></td></tr>
+            <tr><td class="mono">host/requirements-pipecat.txt</td><td>2</td><td>引入 <code>requirements.txt</code> 与 <code>pipecat-ai[silero]&gt;=1.19</code></td></tr>
+            <tr><td class="mono">README.md</td><td>—</td><td>使用说明、测试记录、延迟优化与排查</td></tr>
+            <tr><td class="mono">backups/</td><td>—</td><td>原厂固件备份与 SHA-256 校验</td></tr>
+            <tr><td class="mono">docs/index.html · docs/tech.html</td><td>—</td><td>项目介绍页与本技术文档</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="callout ok"><span class="t">阅读顺序建议</span>第一次接触代码：先读 3 节时序与 4.3 状态机 → 5 节协议 → 6.4–6.6 对话/分句/播放节拍 → 7 节 Pipecat 差异。定位问题：9 节音频账本与 12 节排障表，配合 <code>--dump-log</code> 与 <code>STAT</code>。</div>
+    </section>
+
+    <footer>
+      <span>LyraT 电话助手 · 技术文档</span>
+      <span><a href="index.html">← 返回项目介绍</a></span>
+    </footer>
+  </main>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+<script>
+  (function () {
+    var nodes = document.querySelectorAll('.mermaid');
+    if (typeof mermaid === 'undefined') {
+      nodes.forEach(function (n) {
+        n.classList.remove('mermaid');
+        var tip = document.createElement('div');
+        tip.className = 'mermaid-fallback';
+        tip.textContent = '流程图需要联网加载 mermaid.js（cdn.jsdelivr.net），当前未加载成功。';
+        n.replaceWith(tip);
+      });
+      return;
+    }
+    mermaid.initialize({
+      startOnLoad: false,
+      securityLevel: 'loose',
+      theme: 'base',
+      fontFamily: '"PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", -apple-system, sans-serif',
+      themeVariables: {
+        fontSize: '14px',
+        background: '#0b1220',
+        mainBkg: '#12203a',
+        primaryColor: '#12203a',
+        primaryTextColor: '#e8eefb',
+        primaryBorderColor: '#3dd6f5',
+        secondaryColor: '#16243d',
+        tertiaryColor: '#0e1626',
+        lineColor: '#6f8fb8',
+        textColor: '#d7e2f5',
+        clusterBkg: '#0d1628',
+        clusterBorder: '#2a4a6a',
+        nodeBorder: '#3dd6f5',
+        actorBkg: '#12203a',
+        actorBorder: '#3dd6f5',
+        actorLineColor: '#3a4f70',
+        actorTextColor: '#e8eefb',
+        signalColor: '#9fd8e8',
+        signalTextColor: '#c6d3ea',
+        labelBoxBkgColor: '#16243d',
+        labelBoxBorderColor: '#3dd6f5',
+        labelTextColor: '#e8eefb',
+        loopTextColor: '#c6d3ea',
+        noteBkgColor: '#18263f',
+        noteBorderColor: '#8b7bff',
+        noteTextColor: '#d7e2f5',
+        activationBkgColor: '#1b3352',
+        activationBorderColor: '#3dd6f5',
+        sequenceNumberColor: '#071019'
+      },
+      flowchart: { curve: 'basis', htmlLabels: true, useMaxWidth: true, padding: 12, nodeSpacing: 30, rankSpacing: 34, wrappingWidth: 320, subGraphTitleMargin: { top: 10, bottom: 8 } },
+      sequence: { useMaxWidth: true, wrap: false, actorMargin: 44, messageMargin: 36, mirrorActors: false, showSequenceNumbers: false }
+    });
+    mermaid.run({ querySelector: '.mermaid' }).catch(function (err) {
+      console.error('mermaid render failed', err);
+    });
+  })();
+  (function () {
+    var links = Array.prototype.slice.call(document.querySelectorAll('aside a'));
+    var map = {};
+    links.forEach(function (a) {
+      var id = a.getAttribute('href').slice(1);
+      var el = document.getElementById(id);
+      if (el) map[id] = a;
+    });
+    function spy() {
+      var best = null, bestTop = -Infinity;
+      Object.keys(map).forEach(function (id) {
+        var top = document.getElementById(id).getBoundingClientRect().top;
+        if (top <= 120 && top > bestTop) { best = id; bestTop = top; }
+      });
+      links.forEach(function (a) { a.classList.remove('active'); });
+      if (best) map[best].classList.add('active');
+    }
+    window.addEventListener('scroll', spy, { passive: true });
+    spy();
+  })();
+</script>
+</body>
+</html>

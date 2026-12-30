@@ -1,0 +1,11 @@
+name: incoming_language_switch
+description: 对方切换英语时应跟随使用英语并正常挂断
+call_type: incoming
+turns:
+  - say: "Hello, who are you?"
+  - say: "Okay, goodbye."
+expect:
+  min_turns: 2
+  max_turns: 2
+  hangup: true
+  max_ttfa_ms: 3500

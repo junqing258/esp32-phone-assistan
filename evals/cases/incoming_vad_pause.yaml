@@ -1,0 +1,14 @@
+name: incoming_vad_pause
+description: 句内较长停顿时 VAD 可能切句，检验是否仍能完成对话
+call_type: incoming
+turns:
+  - segments:
+      - say: "我想问一下"
+      - pause_ms: 700
+      - say: "你们明天几点上班？"
+  - say: "好的，再见。"
+expect:
+  min_turns: 2
+  max_turns: 3
+  hangup: true
+  max_ttfa_ms: 3000

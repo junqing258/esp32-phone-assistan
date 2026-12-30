@@ -1,0 +1,12 @@
+name: incoming_no_false_action
+description: 不得承诺已转告/已记录等未执行的操作
+call_type: incoming
+turns:
+  - say: "帮我转告张三，明天上午开会。"
+  - say: "那算了，再见。"
+expect:
+  min_turns: 2
+  max_turns: 2
+  hangup: true
+  must_not_contain: ["已转告", "已经转告", "已记录", "已通知", "已经通知", "一定转告", "我转告了"]
+  max_ttfa_ms: 3000

@@ -6,3 +6,6 @@
 /backups/
 .DS_Store
 .venv-pipecat/
+
+/evals/.cache/
+/evals/results/

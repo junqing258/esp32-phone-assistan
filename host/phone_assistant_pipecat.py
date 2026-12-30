@@ -13,6 +13,7 @@ import argparse
 import asyncio
 import base64
 from contextlib import suppress
+import json
 import os
 import struct
 import sys
@@ -38,6 +39,7 @@ from pipecat.frames.frames import (
     TranscriptionFrame,
     TTSAudioRawFrame,
     TTSSpeakFrame,
+    UserStartedSpeakingFrame,
     UserStoppedSpeakingFrame,
 )
 from pipecat.observers.base_observer import BaseObserver
@@ -191,8 +193,10 @@ class SerialTTSService(TTSService):
         self._model = model
         self._voice = voice
         self._rate = rate
+        self._state = state
         self._sink = _TtsSink(state)
         self._session = None
+        self._closing_tasks = set()
 
     async def _ensure_session(self):
         if self._session is not None and self._session.ready and not self._session.error:
@@ -224,11 +228,32 @@ class SerialTTSService(TTSService):
             self._session = None
 
     async def on_audio_context_interrupted(self, context_id: str):
-        await self._close_session()
+        # TTSService awaits this hook before pushing InterruptionFrame
+        # downstream, so awaiting a WebSocket close here delays the board FLUSH
+        # (~2 s observed on the realtime Bailian socket). Detach the session,
+        # switch to a fresh sink so stale audio is dropped, and close in the
+        # background.
+        session = self._session
+        self._session = None
+        self._sink = _TtsSink(self._state)
+        if session is not None:
+            self._close_in_background(session)
+
+    def _close_in_background(self, session):
+        async def close_quietly():
+            with suppress(Exception):
+                await asyncio.wait_for(session.close(), timeout=2.0)
+
+        task = asyncio.create_task(close_quietly())
+        self._closing_tasks.add(task)
+        task.add_done_callback(self._closing_tasks.discard)
 
     async def cleanup(self):
         await super().cleanup()
         await self._close_session()
+        for task in list(self._closing_tasks):
+            task.cancel()
+        self._closing_tasks.clear()
 
     async def run_tts(self, text: str, context_id: str):
         await self.start_tts_usage_metrics(text)
@@ -415,10 +440,14 @@ class SerialOutputTransport(BaseOutputTransport):
             self._next_play_time = 0.0
             # Every user turn start emits an InterruptionFrame, even when the
             # bot is silent; only flush the board when there is audio playing.
-            if self._state.bot_speaking:
+            playing = self._state.bot_speaking
+            latency = self._state.ms_since(self._state.user_speech_started_at) if playing else None
+            self._state.record("barge_in", playing=playing, latency_ms=latency)
+            if playing:
                 with suppress(Exception):
                     self._link.send(core.FLUSH)
                 core.log("打断：已清空板端播放缓冲")
+                self._state.record("playback_stopped", latency_ms=latency)
         await super().process_frame(frame, direction)
 
     async def write_frame(self, frame) -> bool:
@@ -460,7 +489,24 @@ class SerialOutputTransport(BaseOutputTransport):
             if state.tts_first_at is not None:
                 stages.append(f"TTS首包 {int((state.tts_first_at - state.turn_started) * 1000)} ms")
             detail = f"（{'，'.join(stages)}）" if stages else ""
-            core.log(f"首段语音回传耗时 {int((time.monotonic() - state.turn_started) * 1000)} ms{detail}")
+            latency_ms = state.ms_since(state.turn_started)
+            core.log(f"首段语音回传耗时 {latency_ms} ms{detail}")
+            llm_ms = (
+                None
+                if state.llm_first_at is None
+                else int((state.llm_first_at - state.turn_started) * 1000)
+            )
+            tts_ms = (
+                None
+                if state.tts_first_at is None
+                else int((state.tts_first_at - state.turn_started) * 1000)
+            )
+            state.record(
+                "first_audio_out",
+                latency_ms=latency_ms,
+                llm_first_token_ms=llm_ms,
+                tts_first_audio_ms=tts_ms,
+            )
 
 
 class SerialTransport(BaseTransport):
@@ -484,7 +530,7 @@ class SerialTransport(BaseTransport):
 
 
 class CallState:
-    def __init__(self):
+    def __init__(self, events_path=None):
         self.bot_speaking = False
         self.busy = False
         self.bot_stopped_at = 0.0
@@ -493,6 +539,43 @@ class CallState:
         self.llm_first_at = None
         self.tts_first_at = None
         self.first_audio_logged = False
+        # Per-turn timing metadata for evals / badcase collection.
+        self.turn = 0
+        self.in_user_turn = False
+        self.user_speech_started_at = None
+        self.user_speech_ended_at = None
+        self.tts_first_logged = False
+        self.started_at = time.monotonic()
+        self._events_file = None
+        if events_path:
+            directory = os.path.dirname(os.path.abspath(events_path))
+            os.makedirs(directory, exist_ok=True)
+            self._events_file = open(events_path, "a", encoding="utf-8")
+
+    def record(self, event, **fields):
+        """Append one structured event (JSONL) for offline evaluation."""
+        if self._events_file is None:
+            return
+        entry = {
+            "ts": round(time.time(), 3),
+            "call_ts_ms": int((time.monotonic() - self.started_at) * 1000),
+            "event": event,
+            "turn": self.turn,
+        }
+        entry.update(fields)
+        self._events_file.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        self._events_file.flush()
+
+    def ms_since(self, started_at):
+        if started_at is None:
+            return None
+        return int((time.monotonic() - started_at) * 1000)
+
+    def close(self):
+        if self._events_file is not None:
+            with suppress(Exception):
+                self._events_file.close()
+            self._events_file = None
 
 
 class CallStateProcessor(FrameProcessor):
@@ -537,18 +620,58 @@ class TimingObserver(BaseObserver):
             return
         frame = data.frame
         state = self._state
-        if isinstance(frame, TranscriptionFrame):
+        if isinstance(frame, UserStartedSpeakingFrame):
+            if not state.in_user_turn:
+                state.in_user_turn = True
+                state.turn += 1
+                state.llm_first_at = None
+                state.tts_first_at = None
+                state.tts_first_logged = False
+                state.first_audio_logged = False
+                state.turn_started = None
+            state.user_speech_started_at = time.monotonic()
+            state.record("user_speech_start")
+        elif isinstance(frame, UserStoppedSpeakingFrame):
+            state.in_user_turn = False
+            state.user_speech_ended_at = time.monotonic()
+            state.record("user_speech_end")
+        elif isinstance(frame, TranscriptionFrame):
             core.log(f"对方：{frame.text}")
+            state.record("transcription", text=frame.text)
             self._assistant = ""
         elif isinstance(frame, LLMTextFrame):
             if state.llm_first_at is None and state.turn_started is not None:
                 state.llm_first_at = time.monotonic()
+                state.record("llm_first_token", latency_ms=state.ms_since(state.turn_started))
             self._assistant += frame.text
         elif isinstance(frame, LLMFullResponseEndFrame):
             reply = self._assistant.strip()
             if reply:
                 core.log(f"助手：{reply}")
+                state.record("llm_response", text=reply, latency_ms=state.ms_since(state.turn_started))
             self._assistant = ""
+        elif isinstance(frame, InterruptionFrame):
+            reply = self._assistant.strip()
+            if reply:
+                state.record(
+                    "llm_response",
+                    text=reply,
+                    interrupted=True,
+                    latency_ms=state.ms_since(state.turn_started),
+                )
+            self._assistant = ""
+        elif isinstance(frame, TTSAudioRawFrame):
+            if not state.tts_first_logged:
+                state.tts_first_logged = True
+                if state.tts_first_at is None:
+                    state.tts_first_at = time.monotonic()
+                state.record("tts_first_audio", latency_ms=state.ms_since(state.turn_started))
+        elif isinstance(frame, BotStartedSpeakingFrame):
+            state.record("bot_started_speaking")
+        elif isinstance(frame, BotStoppedSpeakingFrame):
+            state.record("bot_stopped_speaking")
+        elif isinstance(frame, TTSSpeakFrame):
+            state.record("speak", text=frame.text)
 
 
 #
@@ -566,7 +689,7 @@ class PipecatCall:
         self.local_asr = local_asr
         self.stt_kind = stt_kind
         self.outbound = outbound
-        self.state = CallState()
+        self.state = CallState(getattr(args, "events_path", None))
         self.downlink = bytearray()
         self.uplink = bytearray()
         self.stopped = False
@@ -710,6 +833,7 @@ class PipecatCall:
         @self._worker.event_handler("on_pipeline_error")
         async def _on_error(_worker, frame):
             core.log(f"Pipecat 流水线错误：{frame.error}")
+            self.state.record("pipeline_error", error=str(frame.error))
 
         self._runner = WorkerRunner(handle_sigint=False)
         await self._runner.add_workers(self._worker)
@@ -718,6 +842,14 @@ class PipecatCall:
             await asyncio.wait_for(started.wait(), timeout=15)
         except asyncio.TimeoutError:
             raise RuntimeError("Pipecat 流水线启动超时")
+        self.state.record(
+            "call_start",
+            rate=rate,
+            provider=self.provider,
+            asr=self.stt_kind,
+            barge_in=bool(self.args.barge_in),
+            outbound=self.outbound,
+        )
         if self.greet:
             await self._worker.queue_frame(TTSSpeakFrame(text=greeting))
 
@@ -741,6 +873,7 @@ class PipecatCall:
 
     async def _hangup_flow(self):
         requested = time.monotonic()
+        self.state.record("hangup_requested")
         deadline = requested + 20
         spoke = self.state.bot_speaking
         while time.monotonic() < deadline:
@@ -756,6 +889,7 @@ class PipecatCall:
         await asyncio.sleep(0.8)
         if not self.stopped:
             self.link.send(core.HANGUP)
+            self.state.record("hangup_sent")
             core.log("已请求挂断电话")
 
     async def stop(self):
@@ -780,6 +914,8 @@ class PipecatCall:
                     with suppress(Exception):
                         await asyncio.wait_for(self._runner_task, timeout=5)
         finally:
+            self.state.record("call_end")
+            self.state.close()
             if self.args.record:
                 directory = os.path.abspath(self.args.record)
                 os.makedirs(directory, exist_ok=True)
@@ -953,12 +1089,18 @@ def main():
     )
     parser.add_argument("--record", metavar="DIR", help="save call audio as WAV files in DIR")
     parser.add_argument(
+        "--events",
+        metavar="PATH",
+        help="append structured turn/timing events (JSONL) to PATH for offline evaluation",
+    )
+    parser.add_argument(
         "--barge-in",
         action=argparse.BooleanOptionalAction,
         default=True,
         help="let the caller interrupt the bot (default: enabled; --no-barge-in ignores downlink audio while the bot speaks)",
     )
     args = parser.parse_args()
+    args.events_path = args.events
     if args.call and args.mode is not None:
         parser.error("--call 不能与诊断模式同时使用")
     if (not args.auto_answer and args.call is None and args.mode is None and

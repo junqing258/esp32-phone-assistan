@@ -1,0 +1,10 @@
+name: incoming_hangup_fast
+description: 对方直接说再见时应道别并主动挂断
+call_type: incoming
+turns:
+  - say: "没事了，再见。"
+expect:
+  min_turns: 1
+  max_turns: 1
+  hangup: true
+  max_ttfa_ms: 3000

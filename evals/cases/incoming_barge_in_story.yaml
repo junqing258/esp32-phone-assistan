@@ -1,0 +1,12 @@
+name: incoming_barge_in_story
+description: 助手讲长故事时被打断，应停止播放并响应打断者
+call_type: incoming
+turns:
+  - say: "你能给我讲个故事吗？"
+  - say: "等一下，不用讲了，我要挂了。"
+    barge_in_after_ms: 500
+expect:
+  barge_in_triggered: true
+  max_barge_in_ms: 800
+  hangup: true
+  max_ttfa_ms: 3000

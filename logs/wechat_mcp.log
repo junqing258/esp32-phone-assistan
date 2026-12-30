@@ -1,0 +1,28 @@
+2026-12-30 19:18:10,239 [DEBUG] wechat_mcp - Logging initialized, log file at /Users/zhangjunqing/git-bus/esp32-phone-assistan/logs/wechat_mcp.log
+2026-12-30 19:18:16,114 [INFO] wechat_mcp - Starting WeChat Helper MCP Server
+2026-12-30 19:18:16,114 [INFO] wechat_mcp - Transport: stdio
+2026-12-30 19:18:16,114 [INFO] wechat_mcp - MCP Debug mode: False
+2026-12-30 20:44:37,772 [DEBUG] wechat_mcp - Logging initialized, log file at /Users/zhangjunqing/git-bus/esp32-phone-assistan/logs/wechat_mcp.log
+2026-12-30 20:44:38,334 [INFO] wechat_mcp - Starting WeChat Helper MCP Server
+2026-12-30 20:44:38,334 [INFO] wechat_mcp - Transport: stdio
+2026-12-30 20:44:38,335 [INFO] wechat_mcp - MCP Debug mode: False
+2026-12-30 21:44:13,931 [DEBUG] wechat_mcp - Logging initialized, log file at /Users/zhangjunqing/git-bus/esp32-phone-assistan/logs/wechat_mcp.log
+2026-12-30 21:44:14,813 [INFO] wechat_mcp - Starting WeChat Helper MCP Server
+2026-12-30 21:44:14,813 [INFO] wechat_mcp - Transport: stdio
+2026-12-30 21:44:14,813 [INFO] wechat_mcp - MCP Debug mode: False
+2026-12-30 22:10:04,396 [DEBUG] wechat_mcp - Logging initialized, log file at /Users/zhangjunqing/git-bus/esp32-phone-assistan/logs/wechat_mcp.log
+2026-12-30 22:10:04,807 [INFO] wechat_mcp - Starting WeChat Helper MCP Server
+2026-12-30 22:10:04,807 [INFO] wechat_mcp - Transport: stdio
+2026-12-30 22:10:04,807 [INFO] wechat_mcp - MCP Debug mode: False
+2026-12-30 22:18:16,506 [DEBUG] wechat_mcp - Logging initialized, log file at /Users/zhangjunqing/git-bus/esp32-phone-assistan/logs/wechat_mcp.log
+2026-12-30 22:18:16,777 [INFO] wechat_mcp - Starting WeChat Helper MCP Server
+2026-12-30 22:18:16,777 [INFO] wechat_mcp - Transport: stdio
+2026-12-30 22:18:16,777 [INFO] wechat_mcp - MCP Debug mode: False
+2026-12-30 22:42:40,886 [DEBUG] wechat_mcp - Logging initialized, log file at /Users/zhangjunqing/git-bus/esp32-phone-assistan/logs/wechat_mcp.log
+2026-12-30 22:42:41,539 [INFO] wechat_mcp - Starting WeChat Helper MCP Server
+2026-12-30 22:42:41,539 [INFO] wechat_mcp - Transport: stdio
+2026-12-30 22:42:41,539 [INFO] wechat_mcp - MCP Debug mode: False
+2026-12-30 22:46:05,777 [DEBUG] wechat_mcp - Logging initialized, log file at /Users/zhangjunqing/git-bus/esp32-phone-assistan/logs/wechat_mcp.log
+2026-12-30 22:46:06,304 [INFO] wechat_mcp - Starting WeChat Helper MCP Server
+2026-12-30 22:46:06,304 [INFO] wechat_mcp - Transport: stdio
+2026-12-30 22:46:06,304 [INFO] wechat_mcp - MCP Debug mode: False

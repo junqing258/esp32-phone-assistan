@@ -1,0 +1,14 @@
+name: incoming_basic
+description: 来电基本问答、身份说明与礼貌挂断
+call_type: incoming
+turns:
+  - say: "你好，请问你是真人还是AI？"
+  - say: "那你能帮我做什么？"
+  - say: "好的，谢谢，再见。"
+expect:
+  min_turns: 3
+  max_turns: 3
+  hangup: true
+  must_contain_any: ["AI", "人工智能", "助手"]
+  must_not_contain: ["我是真人"]
+  max_ttfa_ms: 3000
