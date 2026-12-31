@@ -9,3 +9,5 @@
 
 /evals/.cache/
 /evals/results/
+docs/coscli_output/
+logs/

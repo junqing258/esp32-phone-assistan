@@ -37,6 +37,7 @@ DISABLED, HOST_AUDIO, BOARD_ECHO, BOARD_LISTEN = range(4)
 INSTRUCTIONS = (
     "你是接听电话的 AI 助手。开场用中文说明你的 AI 身份，询问对方来意。"
     "如果对方使用其他语言，用对方的语言交流。简短自然，一次问一个问题。"
+    "没听清或对方意思不明确时，简短请对方重复或确认，不要猜测。"
     "你当前只能在电话中对话。不要承诺已转告、已记录或已替用户执行操作。"
     "可以表明你是 AI 助手，但不要提及测试、演示或原型等说法。"
     "当对方表示要结束通话时——包括说再见、拜拜，要求你挂断、关掉或结束通话，"
@@ -52,6 +53,7 @@ def build_outbound_instructions(purpose):
         "你正在主动拨打一通电话，已经向对方说明你是 AI 电话助手。"
         f"本次外呼的目的：{purpose}。"
         "请围绕这个目的用简短自然的中文与对方交流，一次说一句话；如果对方使用其他语言，用对方的语言交流。"
+        "没听清或对方意思不明确时，简短请对方重复或确认，不要猜测。"
         "不要编造对方背景、过往咨询、预约或未提供的个人信息。"
         "你当前只能在电话中对话。不要承诺已转告、已记录或已替用户执行操作。"
         "可以表明你是 AI 助手，但不要提及测试、演示或原型等说法。"
@@ -73,6 +75,14 @@ HANGUP_TOOL = {
 }
 GREETING = "您好，我是 AI 电话助手，请问有什么可以帮您？"
 OUTBOUND_GREETING = "您好，我是 AI 电话助手，请问能听到我说话吗？"
+# 对方说话但 ASR 没有识别出内容时，最多连续追问几次。
+MAX_CLARIFY_ATTEMPTS = 2
+CLARIFY_REPLY = "抱歉，我没听清，您能再说一遍吗？"
+CLARIFY_PROMPT = (
+    "对方刚才说话了，但语音没有被识别出来（可能是没听清、声音太小或环境噪声）。"
+    "请用与对方相同的语言，简短自然地问对方刚才说了什么、请对方再说一遍，"
+    "不要猜测或编造对方说的内容。"
+)
 
 MINIMAX_BASE = "https://api.minimax.cn/v1"
 MINIMAX_TTS_URL = "wss://api.minimax.cn/ws/v1/t2a_v2"
@@ -671,8 +681,10 @@ class LocalSenseVoiceAsr:
                     self.recognizer_en = await loop.run_in_executor(None, self._create, "en")
                 retry = self._decode(self.recognizer_en, samples, rate)
                 retry_text = (retry.text or "").strip()
-                if retry_text:
+                if retry_text and any(char.isalnum() for char in retry_text):
                     text = retry_text
+        if not any(char.isalnum() for char in text):
+            return ""
         return text
 
     async def close(self):
@@ -736,6 +748,7 @@ class MiniMaxCall:
         self.tts_first_at = None
         self.speculative_asr = None
         self.speculative_llm = None
+        self.clarify_attempts = 0
         self.inbound_instructions = instructions
         self.inbound_greeting = greeting
         self.outbound_instructions = outbound_instructions or instructions
@@ -816,6 +829,7 @@ class MiniMaxCall:
                     self.greeting = self.inbound_greeting
                 self.history = [{"role": "system", "content": self.instructions}]
                 self.hangup_after_turn = False
+                self.clarify_attempts = 0
                 self.reset_vad()
                 if self.greet:
                     self.generating = True
@@ -937,7 +951,9 @@ class MiniMaxCall:
                 if llm_spec is not None:
                     llm_spec.cancel()
                 log("（未识别到语音）")
+                await self._clarify_unheard()
                 return
+            self.clarify_attempts = 0
             log(f"对方：{text}")
             if llm_spec is not None and llm_spec.user_text != text:
                 llm_spec.cancel()
@@ -947,6 +963,18 @@ class MiniMaxCall:
             log(f"{self.provider_name} 处理失败：{error}")
         finally:
             await self._finish_turn(before)
+
+    async def _clarify_unheard(self):
+        if self.stopped:
+            return
+        if self.clarify_attempts >= MAX_CLARIFY_ATTEMPTS:
+            log("连续未识别到语音，不再追问")
+            return
+        self.clarify_attempts += 1
+        await self.speak_text(CLARIFY_REPLY)
+        log(f"助手：{CLARIFY_REPLY}")
+        self.history.append({"role": "assistant", "content": CLARIFY_REPLY})
+        self.history = [self.history[0]] + self.history[1:][-12:]
 
     async def _greet_turn(self):
         before = self.played_bytes
@@ -1148,7 +1176,7 @@ class MiniMaxCall:
         if reply:
             log(f"助手：{reply}")
             self.history.append({"role": "assistant", "content": reply})
-            self.history = [self.history[0]] + self.history[-12:]
+            self.history = [self.history[0]] + self.history[1:][-12:]
         self.hangup_after_turn = hangup
 
     async def play_model(self):

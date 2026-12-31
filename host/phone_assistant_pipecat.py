@@ -57,6 +57,7 @@ from pipecat.services.qwen.llm import QwenLLMService
 from pipecat.services.settings import STTSettings, TTSSettings
 from pipecat.services.stt_service import SegmentedSTTService
 from pipecat.services.tts_service import TextAggregationMode, TTSService
+from pipecat.turns.empty_user_turn import EmptyUserTurnConfig
 from pipecat.turns.user_start import VADUserTurnStartStrategy
 from pipecat.turns.user_stop import SpeechTimeoutUserTurnStopStrategy
 from pipecat.turns.user_turn_strategies import UserTurnStrategies
@@ -793,12 +794,26 @@ class PipecatCall:
             user_params=LLMUserAggregatorParams(
                 vad_analyzer=SileroVADAnalyzer(params=VADParams(stop_secs=VAD_STOP_SECS)),
                 user_turn_strategies=strategies,
+                # 对方开口但 ASR 没有识别出内容时（听不清/噪声），让 LLM 简短追问
+                # 请对方重复；连续追问次数由 MAX_CLARIFY_ATTEMPTS 限制。
+                empty_user_turn=EmptyUserTurnConfig(
+                    interrupted_prompt=core.CLARIFY_PROMPT,
+                    idle_prompt=core.CLARIFY_PROMPT,
+                    max_consecutive_recoveries=core.MAX_CLARIFY_ATTEMPTS,
+                ),
                 # Without barge-in we stop feeding audio while the bot is busy
                 # (like the original pipeline), so don't let the VAD force a
                 # speech stop just because no frames arrive.
                 audio_idle_timeout=0.0,
             ),
         )
+        user_aggregator = aggregators.user()
+
+        @user_aggregator.event_handler("on_user_turn_stopped")
+        async def _on_user_turn_stopped(_aggregator, _strategy, message):
+            if not (message.content or "").strip():
+                core.log("（未识别到语音）")
+                self.state.record("empty_user_turn")
 
         pipeline = Pipeline(
             [

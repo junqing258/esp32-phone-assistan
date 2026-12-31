@@ -1,0 +1,15 @@
+name: incoming_unheard_clarify
+description: 对方说话但识别不出内容时应主动请对方重复，之后继续正常对话
+call_type: incoming
+turns:
+  - say: "你好，请问你是真人还是AI？"
+  # 打乱语序的语音：VAD 判为语音，但 SenseVoice 只输出标点，过滤后为空。
+  - wav: audio/unintelligible.wav
+  - say: "明天北京天气怎么样？"
+  - say: "好的，我知道了，再见。"
+expect:
+  min_turns: 4
+  max_turns: 4
+  hangup: true
+  must_contain_any: ["再说一遍", "再说一次", "没听清", "没听到", "重复", "说什么"]
+  max_ttfa_ms: 3000

@@ -388,6 +388,7 @@ nohup .venv/bin/python host/phone_assistant.py --port /dev/cu.usbserial-130 --au
 - 流水线：serial input → SenseVoice（或远程 ASR）→ 用户聚合器（Silero VAD + `SpeechTimeoutUserTurnStopStrategy`，静音阈值与原实现一致）→ LLM（MiniMax / 百炼 OpenAI 兼容接口）→ TTS（复用原 `TtsSession` / `BailianTtsSession`，保留按标点自然分句的 `ClauseAggregator`）→ serial output
 - 打断依赖本期固件新增的 `FLUSH` 帧（旧固件会忽略该帧，无法清空板端缓冲）
 - 支持 MiniMax / 百炼、`--record` 录音、`hangup_call` 工具挂断、外呼 `--call`；**默认开启打断**（`--barge-in`，可用 `--no-barge-in` 回退半双工）：检测到对方说话时 host 发送 `FLUSH` 帧（固件清空播放缓冲并回 `FLUSH_OK`），同时重置发送节奏并丢弃在途的旧音频块
+- 对方说话但识别不出内容时（没听清/噪声），自动追问请对方再说一遍；连续追问最多 2 次（`MAX_CLARIFY_ATTEMPTS`）。对方意思不明确时，system prompt 也要求先请对方确认而不是猜测
 
 安装与运行：
 
