@@ -1169,7 +1169,7 @@ flowchart TB
         <li><b>板端</b>：<code>FLUSH</code> → <code>xStreamBufferReset(playback_pcm)</code>，回拨 <code>last_play_ms</code> 后公告 <code>FLUSH_OK</code>。被截断瞬间的静默不计入欠载统计。</li>
         <li><b>新话轮</b>：VAD 继续收集对方语音，按正常的静音阈值结束并进入 STT → LLM → TTS。</li>
       </ol>
-      <div class="callout ok"><span class="t">真机验证（2026-12-30，<code>--call 15905694183 --provider bailian</code>）</span>开场白播报中对方说「喂」→ 日志「打断：已清空板端播放缓冲」+ <code>[板端] FLUSH_OK</code>，开场白被截断，重新识别并回复，首段语音回传 696 ms；后续「可以听到。」回复 471 ms，两次「讲个故事」回复 458/542 ms；道别播报中再次打断 → <code>FLUSH_OK</code>，首段语音回传 9 ms。通话结束 <code>STAT underrun=10/2160 playdrop=0 rxdrop=0 resync=2</code>（约 67 ms 空心帧来自打断/清空切换瞬间）。</div>
+      <div class="callout ok"><span class="t">真机验证（2026-12-30，<code>--call TEST_PHONE --provider bailian</code>）</span>开场白播报中对方说「喂」→ 日志「打断：已清空板端播放缓冲」+ <code>[板端] FLUSH_OK</code>，开场白被截断，重新识别并回复，首段语音回传 696 ms；后续「可以听到。」回复 471 ms，两次「讲个故事」回复 458/542 ms；道别播报中再次打断 → <code>FLUSH_OK</code>，首段语音回传 9 ms。通话结束 <code>STAT underrun=10/2160 playdrop=0 rxdrop=0 resync=2</code>（约 67 ms 空心帧来自打断/清空切换瞬间）。</div>
       <div class="callout ok"><span class="t">评测结果（2026-12-30 dev_all，百炼 + 本地 SenseVoice）</span><code>incoming_barge_in_story</code> 与 <code>incoming_vad_pause</code> 两次播放中打断的 <code>barge_in_ms</code> 分别为 <b>3 ms</b> 与 <b>2 ms</b>（阈值 800 ms）；修复前仿真中 <code>FLUSH</code> 需等待约 2 s 才发出。</div>
 
       <h3 id="pc-hangup">7.5 挂断流程</h3>
@@ -1311,7 +1311,7 @@ flowchart TB
 <span class="c">                      ▲ 稳定通话的标准结果</span></code></pre>
       <ul class="doc">
         <li><code>underrun</code> 仅统计距上次 <code>PLAY</code> 不足 100 ms 的缺口；静默期与 <code>FLUSH</code> 后的静音不计入。打断场景下切换瞬间会有少量欠载（真机打断测试 10 次 / 2160 字节 ≈ 67 ms）。</li>
-        <li>最终外呼复测（<code>--call 13120657805</code>）：通话正常，首段回传 1289 ms / 1216 ms，STAT 四项全 0；用户反馈「呼呼」声消失，「呲呲」基本消失。</li>
+        <li>最终外呼复测（<code>--call TEST_PHONE</code>）：通话正常，首段回传 1289 ms / 1216 ms，STAT 四项全 0；用户反馈「呼呼」声消失，「呲呲」基本消失。</li>
         <li>录音分析显示剩余个别「呲」对应位置的上行 TTS 波形连续无断点，判断为「下 / 三 / 方」齿音经 mSBC 与安卓通话链路后的残留，保持观察。</li>
       </ul>
     </section>
@@ -1613,10 +1613,10 @@ flowchart TB
             <tr><td class="mono">2026-12-21/22</td><td>模拟通话跑通完整链路</td><td>VAD → ASR → LLM → TTS 流式 PCM → PLAY 帧；首字约 0.7–0.8 s</td></tr>
             <tr><td class="mono">2026-12-21/22</td><td>开发板主动拨号 AI 对话（真实号码）</td><td>开场白回传、多轮问答、对方说「没事了，你挂掉吧」→ 道别 → <code>HANGUP_OK</code> → 正常退出</td></tr>
             <tr><td class="mono">2026-12-21/22</td><td>来电自动接听 + 主动挂断</td><td>自动接听开场白，多轮问答，<code>hangup_call</code> 道别后板端挂断，程序回到等待状态</td></tr>
-            <tr><td class="mono">2026-12-21/22</td><td>杂音修复外呼复测（13120657805）</td><td>首段 1289 / 1216 ms，<code>STAT underrun=0/0 playdrop=0 rxdrop=0 resync=0</code></td></tr>
+            <tr><td class="mono">2026-12-21/22</td><td>杂音修复外呼复测（TEST_PHONE）</td><td>首段 1289 / 1216 ms，<code>STAT underrun=0/0 playdrop=0 rxdrop=0 resync=0</code></td></tr>
             <tr><td class="mono">2026-12-30</td><td>Pipecat 无开发板仿真（MiniMax）</td><td>多轮对话与 <code>hangup_call</code> 成功，首段约 1.0–1.3 s（LLM 0.6–1.0 s，TTS 0.17–0.26 s 后），录音正常</td></tr>
             <tr><td class="mono">2026-12-30</td><td>Pipecat 无开发板仿真（百炼）</td><td>首段约 460 ms（LLM 255 ms，TTS 174 ms）</td></tr>
-            <tr><td class="mono">2026-12-30</td><td>Pipecat 真机（15905694183，百炼，<code>--record</code>）</td><td>三轮回复首段 502 / 474 / 468 ms，讲约 30 秒故事，道别后 0.8 s 挂断 <code>HANGUP_OK</code>；<code>STAT … resync=1</code>；录音约 52 s / 42 s</td></tr>
+            <tr><td class="mono">2026-12-30</td><td>Pipecat 真机（TEST_PHONE，百炼，<code>--record</code>）</td><td>三轮回复首段 502 / 474 / 468 ms，讲约 30 秒故事，道别后 0.8 s 挂断 <code>HANGUP_OK</code>；<code>STAT … resync=1</code>；录音约 52 s / 42 s</td></tr>
             <tr><td class="mono">2026-12-30</td><td>Pipecat 真机打断（<code>--barge-in</code>）</td><td>开场白播报中「喂」→ <code>FLUSH_OK</code> 截断并重新回复，首段 696 ms；后续 471 / 458 / 542 ms；道别中再打断 → 首段回传 9 ms；<code>STAT underrun=10/2160 playdrop=0 rxdrop=0 resync=2</code></td></tr>
             <tr><td class="mono">2026-12-30</td><td>无板回放评测（<code>evals/run_eval.py</code>，百炼 + 本地 SenseVoice，10 用例）</td><td>9/10 通过；TTFA P50 557 ms / P95 771 ms，打断响应 2–3 ms；<code>incoming_repeat_question</code> 未通过（模型未生成回复直接挂断）</td></tr>
           </tbody>
